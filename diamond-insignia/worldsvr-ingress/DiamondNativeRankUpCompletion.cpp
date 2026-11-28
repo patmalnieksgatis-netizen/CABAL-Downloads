@@ -56,20 +56,20 @@ Result RankUpCompletion::AcceptCommitted(
     if(!CloneEnabled() || !committed_ || connectionString_.empty() ||
        !SameSession(identity_,RecordOwner(*committed_)) ||
        identity_.intent!=committed_->operation.durableIntent ||
-       !port_.HeldSessionMatches(identity_) ||
+       !port_.HeldSessionMatches(identity_) || state_!=State::Prepared ||
        barrier_.Begin(committed_->operation,true,true)!=Verdict::Ok)
         return Recover();
     if(!port_.ApplyCommitted(*committed_) ||
        !port_.HeldSessionMatches(identity_) ||
-       barrier_.MarkNativeMutationApplied(true)!=Verdict::Ok)
+       state_!=State::Prepared || barrier_.MarkNativeMutationApplied(true)!=Verdict::Ok)
         return Recover();
     SaveReservation save{};
-    if(!port_.ReserveSave(save) ||
+    if(!port_.ReserveSave(save) || state_!=State::Prepared ||
        barrier_.MarkSaveSent(save.flags,save.epoch,save.outstandingBefore)!=Verdict::Ok)
         return Recover();
     reservation_=save;
     state_=State::WaitingForAck; // established BEFORE publish can deliver ACK
-    if(!port_.PublishSave(save))return Recover();
+    if(!port_.PublishSave(save) || state_!=State::WaitingForAck)return Recover();
     return Result::WaitingForAck;
 }
 Result RankUpCompletion::OnNativeSaveRouted(const Identity& owner,
@@ -140,7 +140,7 @@ Result RankUpCompletion::OnSaveAck(const Identity& owner,const void* packet,
     // Actual ODBC readback, not a host-provided arbitrary snapshot/boolean.
     // Keep the native fence held while a fresh connection checks game rows.
     if(!real_gamedata::VerifySavedRankUpServer01(connectionString_,*committed_) ||
-       !port_.HeldSessionMatches(identity_))return Recover();
+       !port_.HeldSessionMatches(identity_) || state_!=State::WaitingForAck)return Recover();
     const auto& op=committed_->operation;
     DurableSnapshot saved{};
     saved.verifiedGameInventory=saved.verifiedGameWexp=saved.receiptCommitted=true;
@@ -152,6 +152,7 @@ Result RankUpCompletion::OnSaveAck(const Identity& owner,const void* packet,
     if(barrier_.Reconcile(saved)!=Verdict::Ok)return Recover();
     const auto reply=gradeup0bda::StageCandidateSuccess(
         barrier_,true,port_.ReplyAbiVerified());
+    if(state_!=State::WaitingForAck)return Recover();
     if(reply.result!=gradeup0bda::ReplyGateResult::CloneCandidateEncoded ||
        !reply.canSendToClient){
         state_=State::ReconciledReplyBlocked;
@@ -162,7 +163,8 @@ Result RankUpCompletion::OnSaveAck(const Identity& owner,const void* packet,
     // be retried and cause the client to debit its local selection twice.
     if(replyAttempted_)return Recover();
     replyAttempted_=true;
-    if(!port_.SendRankUpSuccess(identity_,reply.bytes))return Recover();
+    if(!port_.SendRankUpSuccess(identity_,reply.bytes) || state_!=State::WaitingForAck)
+        return Recover();
     state_=State::Completed;
     port_.ReleaseAfterReconciliation(identity_);
     return Result::Completed;

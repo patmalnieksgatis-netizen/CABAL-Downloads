@@ -21,9 +21,11 @@ using AcquireSession = std::unique_ptr<NativeSession> (*)(
     void*,void*,const diamond_v19::ContextPrefix&) noexcept;
 
 // Begin/finish and event ownership for the registered handler. Native events
-// must run on the same account executor as Handle. The registry mutex permits
+// use the per-operation event mutex. The registry mutex permits
 // different account executors to access different entries concurrently. It is
-// never held during native calls or SQL and does not replace native exclusion.
+// never held during native calls or SQL. The event mutex also gates this
+// addon's uninitialize wrapper, while other native cleanup paths still need
+// their verified lifetime/save provider.
 class WorldSvrRankUpAdapter final {
     struct Pending {
         std::unique_ptr<NativeSession> session;
@@ -32,6 +34,8 @@ class WorldSvrRankUpAdapter final {
         const void* nativeUser=nullptr;
         RankUpCompletion* activeCompletion=nullptr;
         bool interrupted=false;
+        std::recursive_mutex eventMutex;
+        std::unique_lock<std::recursive_mutex> requestLock;
     };
 public:
     WorldSvrRankUpAdapter(AcquireSession acquire,void* context,
@@ -49,27 +53,32 @@ public:
                      std::uint64_t epoch,std::uint32_t outstanding) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return Result::IgnoredEvent;
-        if(!entry->completion) {
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        auto* completion=entry->activeCompletion;
+        if(!completion || completion->GetState()==State::Prepared) {
             InterruptEntry(*entry);
             return Result::RecoveryRequired;
         }
-        return entry->completion->OnSaveRouted(owner,flags,epoch,outstanding);
+        return completion->OnSaveRouted(owner,flags,epoch,outstanding);
     }
     Result NativeSaveRouted(const Identity& owner,const void* packet,
                            std::size_t bytes,std::uint64_t epoch,
                            std::uint32_t outstanding) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return Result::IgnoredEvent;
-        if(!entry->completion) {
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        auto* completion=entry->activeCompletion;
+        if(!completion || completion->GetState()==State::Prepared) {
             InterruptEntry(*entry);
             return Result::RecoveryRequired;
         }
-        return entry->completion->OnNativeSaveRouted(owner,packet,bytes,epoch,outstanding);
+        return completion->OnNativeSaveRouted(owner,packet,bytes,epoch,outstanding);
     }
     Result ItcSaveAck(const Identity& owner,const void* packet,std::size_t bytes,
                       std::uint64_t epoch,std::uint32_t outstanding) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return Result::IgnoredEvent;
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
         if(!entry->completion) {
             InterruptEntry(*entry);
             return Result::RecoveryRequired;
@@ -84,19 +93,36 @@ public:
     void Interrupt(const Identity& owner) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return;
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
         const auto held=entry->owner;
         if(held.characterIdx!=owner.characterIdx ||
            held.sessionGeneration!=owner.sessionGeneration)return;
         InterruptEntry(*entry);
     }
-    // Called on the account executor BEFORE native uninitialization changes
-    // USERCONTEXT+E8 or resets USERDATACONTEXT. Compare only the stored address.
-    // No lookup or dereference of a character that may already be recycling.
+    // The native uninitialize map can run without the dispatcher mutex.
+    // Wait for an active Diamond request before allowing native cleanup.
+    // Only compare recorded addresses, without dereferencing recycled data.
     void BeforeNativeUninitialize(const void* user) noexcept {
         if(!user)return;
-        std::lock_guard<std::mutex> lock(registryMutex_);
-        for(auto& pair:pending_)
-            if(pair.second->nativeUser==user)InterruptEntry(*pair.second);
+        std::uint32_t last=0;
+        bool first=true;
+        for(;;) {
+            std::shared_ptr<Pending> entry;
+            {
+                std::lock_guard<std::mutex> registry(registryMutex_);
+                auto it=first?pending_.begin():pending_.upper_bound(last);
+                for(;it!=pending_.end();++it)
+                    if(it->second->nativeUser==user)break;
+                if(it==pending_.end())return;
+                last=it->first;
+                first=false;
+                entry=it->second;
+            }
+            // Never wait for an event mutex while holding the registry.
+            // Finish takes the registry while its request lock is held.
+            std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+            InterruptEntry(*entry);
+        }
     }
     std::size_t PendingCount() const {
         std::lock_guard<std::mutex> lock(registryMutex_);
@@ -130,19 +156,23 @@ private:
             entry->owner=owner;
             entry->nativeUser=native.user;
             entry->activeCompletion=request.completion.get();
+            entry->requestLock=std::unique_lock<std::recursive_mutex>(entry->eventMutex);
             bool inserted=false;
             {
                 std::lock_guard<std::mutex> lock(registryMutex_);
                 inserted=pending_.emplace(owner.userNum,entry).second;
             }
             if(!inserted) {
+                entry->activeCompletion=nullptr;
                 request.completion.reset();
                 entry->session->CancelBeforeCommit();return false;
             }
         } catch(...) {
+            if(entry)entry->activeCompletion=nullptr;
             request.completion.reset();
             if(entry && entry->session)entry->session->CancelBeforeCommit();
             else if(session)session->CancelBeforeCommit();
+            if(entry && entry->requestLock.owns_lock())entry->requestLock.unlock();
             return false;
         }
         // Registration and completion allocation precede all SQL. Retaining
@@ -150,8 +180,10 @@ private:
         if(!entry->session->Populate(request.transaction,request.bridge) ||
            entry->interrupted || !request.completion ||
            !request.completion->ReadyForCommit()) {
+            entry->activeCompletion=nullptr;
             request.completion.reset();
             entry->session->CancelBeforeCommit();
+            entry->requestLock.unlock();
             Remove(owner.userNum,entry);return false;
         }
         request.bridge.transaction=&request.transaction;
@@ -169,14 +201,21 @@ private:
         if(entry->interrupted ||
            result.state==gradeup0bda::GameActionState::InDoubtRecoveryRequired) {
             entry->completion->MarkInDoubt();
+            entry->requestLock.unlock();
             return;
         }
-        if(result.state==gradeup0bda::GameActionState::CommittedPendingSaveProof)
+        if(result.state==gradeup0bda::GameActionState::CommittedPendingSaveProof) {
+            entry->requestLock.unlock();
             return;
+        }
         // Only a rejection before any commit can cancel the native lease.
         if(entry->completion->GetState()!=State::Prepared ||
-           entry->completion->HasRetainedEvidence())return;
+           entry->completion->HasRetainedEvidence()) {
+            entry->requestLock.unlock();
+            return;
+        }
         entry->session->CancelBeforeCommit();
+        entry->requestLock.unlock();
         host.Remove(owner.userNum,entry);
     }
     std::shared_ptr<Pending> Find(std::uint32_t user) const {

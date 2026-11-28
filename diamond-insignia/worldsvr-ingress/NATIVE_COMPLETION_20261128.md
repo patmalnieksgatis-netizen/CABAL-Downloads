@@ -414,5 +414,7 @@ It verifies the exact executable, reads eight fixed native entry sites and
 three procedure vectors, and reports whether their first 16 bytes still match
 the executable. In particular, native ITC2032 is registered in the OTHER table
 at 2357BC0 + 2032*8, not the user table. The reader opens process memory with
-read-only access. It does not attach a debugger or change game data. Its syntax
-was checked locally. Actual target execution remains pending.
+read-only access. It does not attach a debugger or change game data. The operator ran it successfully. All eight prefixes matched. The original
+uninitialization handler reported locking disabled. Both acknowledgement
+handlers reported locking enabled. See NATIVE_UNINITIALIZE_20261128.md for
+the resulting adapter change and its verification scope.

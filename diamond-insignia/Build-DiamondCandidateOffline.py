@@ -49,7 +49,7 @@ def main():
     entry = out/'entry.cpp'
     entry.write_text(ENTRY, encoding='utf-8')
     flags = [args.cxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
-             '-pedantic', '-I'+str(ROOT)]
+             '-pedantic', '-pthread', '-I'+str(ROOT)]
     flags += ['-I'+str(Path(p).resolve()) for p in args.odbc_include]
     sources = [ROOT/p for p in UNITS]
     modules = []
@@ -61,7 +61,7 @@ def main():
         library = ctypes.CDLL(str(module))
         library.cabal_diamond_native_abi.restype = ctypes.c_uint
         library.cabal_diamond_native_register.argtypes = [ctypes.c_void_p]*2
-        assert library.cabal_diamond_native_abi() == 0x20261129
+        assert library.cabal_diamond_native_abi() == 0x20261130
         assert library.cabal_diamond_native_register(None, None) == 0
         modules.append({'file': module.name,
                         'sha256': hashlib.sha256(module.read_bytes()).hexdigest()})

@@ -13,25 +13,31 @@ static std::vector<int> events;
 struct Port final:c::NativePort {
     bool held=true,apply=true,reserve=true,publish=true,abi=true,send=true;
     unsigned flags=0x802,outstanding=0,sends=0,releases=0;
+    c::RankUpCompletion* operation=nullptr;
+    int interruptAt=0;
+    void Event(int step) {
+        events.push_back(step);
+        if(interruptAt==step)operation->MarkInDoubt();
+    }
     bool HeldSessionMatches(const c::Identity& id) noexcept override {
         return held && id.userNum==5005 && id.characterIdx==24055 &&
                id.sessionGeneration==77 && id.intent==998877;
     }
     bool ApplyCommitted(const rg::RankUpCommitRecord& r) noexcept override {
         assert(held && r.operation.afterWexp.used==30007);
-        events.push_back(1);return apply;
+        Event(1);return apply;
     }
     bool ReserveSave(c::SaveReservation& r) noexcept override {
-        assert(held);events.push_back(2);r={flags,outstanding,100};return reserve;
+        assert(held);Event(2);r={flags,outstanding,100};return reserve;
     }
     bool PublishSave(const c::SaveReservation& r) noexcept override {
-        assert(held && r.epoch==100);events.push_back(3);return publish;
+        assert(held && r.epoch==100);Event(3);return publish;
     }
     bool ReplyAbiVerified() const noexcept override{return abi;}
     bool SendRankUpSuccess(const c::Identity&,const std::array<std::uint8_t,7>& b) noexcept override {
         assert(held && reads>0);
         assert((b==std::array<std::uint8_t,7>{0xe2,0xb7,7,0,0xda,0x0b,1}));
-        events.push_back(5);++sends;return send;
+        Event(5);++sends;return send;
     }
     void ReleaseAfterReconciliation(const c::Identity&) noexcept override {
         assert(held && sends==1);events.push_back(6);++releases;held=false;
@@ -43,7 +49,7 @@ bool VerifySavedRankUpServer01(const std::string& connection,
                               const RankUpCommitRecord& r) noexcept {
     assert(connection=="fixture-no-connection" && currentPort && currentPort->held);
     assert(r.operation.characterIdx==24055 && r.inventoryAfter.size()==30);
-    ++reads;events.push_back(4);
+    ++reads;currentPort->Event(4);
     if(changeSessionOnRead)currentPort->held=false;
     return readback;
 }
@@ -130,6 +136,22 @@ int main(){
         assert(x.HasRetainedEvidence());
         assert(events.empty() && reads==0 && p.sends==0 && p.releases==0);
         assert(!x.ReadyForCommit());
+    }
+    // The host can synchronously report teardown from within a callback.
+    // Returning success from the callback must not undo that interruption.
+    for(int step=1;step<=5;++step) {
+        events.clear();reads=0;
+        Port p;currentPort=&p;c::RankUpCompletion x(p,identity());
+        p.operation=&x;p.interruptAt=step;
+        auto result=x.AcceptCommitted(record(),"fixture-no-connection");
+        if(step>=4) {
+            assert(result==c::Result::WaitingForAck);
+            assert(x.OnSaveRouted(identity(),0x802,100,0)==c::Result::SaveObserved);
+            result=x.OnSaveAck(identity(),packet.data(),packet.size(),101,1);
+        }
+        assert(result==c::Result::RecoveryRequired && x.HasRetainedEvidence());
+        assert(events.size()==static_cast<std::size_t>(step) && events.back()==step);
+        assert(p.releases==0 && p.sends==(step==5?1u:0u));
     }
     for(unsigned invalid=0;invalid<10;++invalid) {
         events.clear();reads=0;

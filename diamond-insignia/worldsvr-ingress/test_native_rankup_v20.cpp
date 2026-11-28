@@ -4,6 +4,9 @@
 #include <array>
 #include <cstdlib>
 #include <vector>
+#include <future>
+#include <thread>
+#include <chrono>
 using namespace diamond_v19;
 namespace gu=diamond_v291::gradeup0bda;
 namespace rg=diamond_v291::real_gamedata;
@@ -11,6 +14,9 @@ namespace completion=diamond_v291::completion;
 static int nativeReleases=0,nativeCancels=0,nativeDestroyed=0;
 static void (*duringPopulate)() noexcept=nullptr;
 static void (*duringSql)() noexcept=nullptr;
+static void (*duringPublish)() noexcept=nullptr;
+static int routesDuringPublish=0;
+static bool populateSucceeds=true;
 static int nativeMutations=0;
 static void* nativeUninitUser=nullptr;
 static void (*atNativeUninitialize)() noexcept=nullptr;
@@ -29,13 +35,16 @@ struct Port final:completion::NativeSession {
         transaction.attestedSessionGeneration=77;
         transaction.attestedWorldUserCtx=nativeUser;
         if(duringPopulate)duringPopulate();
-        return true;
+        return populateSucceeds;
     }
     void CancelBeforeCommit() noexcept override{++nativeCancels;}
     bool HeldSessionMatches(const completion::Identity&) noexcept override{return true;}
     bool ApplyCommitted(const rg::RankUpCommitRecord&) noexcept override{++nativeMutations;return true;}
     bool ReserveSave(completion::SaveReservation& r) noexcept override{r={0x802,0,100};return true;}
-    bool PublishSave(const completion::SaveReservation&) noexcept override{return true;}
+    bool PublishSave(const completion::SaveReservation&) noexcept override {
+        if(duringPublish)duringPublish();
+        return true;
+    }
     bool ReplyAbiVerified() const noexcept override{return true;}
     bool SendRankUpSuccess(const completion::Identity&,const std::array<std::uint8_t,7>&) noexcept override{return true;}
     void ReleaseAfterReconciliation(const completion::Identity&) noexcept override{++nativeReleases;}
@@ -166,13 +175,19 @@ int main(){
     frame[8]=0xda;c.length=14;
     nextState=gu::GameActionState::CommittedPendingSaveProof;
     const auto calls=bridgeCalls;
+    duringPublish=[]() noexcept {
+        assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==
+               completion::Result::SaveObserved);
+        ++routesDuringPublish;
+    };
     assert(entry(nullptr,&c)==0 && bridgeCalls==calls+1);
+    duringPublish=nullptr;
     assert(adapter->PendingCount()==1 && nativeDestroyed==0);
     // The request has gone out of scope, but the actual session port remains.
     assert(entry(nullptr,&c)==0 && bridgeCalls==calls+1);
     assert(nativeCancels==1 && nativeDestroyed==1 && adapter->PendingCount()==1);
     completion::Identity owner{5005,24055,77,998877};
-    assert(adapter->SaveRouted(owner,0x802,100,0)==completion::Result::SaveObserved);
+    assert(routesDuringPublish==1);
     std::array<unsigned char,18> ack{0xe2,0xb7,18,0,0,0,0,0,0xf0,7};
     for(int i=0;i<4;++i){ack[10+i]=24055u>>(8*i);ack[14+i]=0x802u>>(8*i);}
     assert(adapter->ItcSaveAck(owner,ack.data(),18,101,1)==completion::Result::Completed);
@@ -196,17 +211,19 @@ int main(){
     const auto mutationsBeforeReset=nativeMutations;
     auto* uninit=Create();
     assert(Append(uninit,OriginalUninitialize));
+    Write<std::uint8_t>(uninit,0x20,0); // Actual operator-observed map flag.
     user[143]=uninit;
     auto unsafeHost=h;unsafeHost.startupBeforeAnyDispatch=false;
     assert(!diamond_v291::lifecycle::Install(unsafeHost,*adapter,OriginalUninitialize));
     assert(!diamond_v291::lifecycle::Install(h,*adapter));
     assert(diamond_v291::lifecycle::Install(h,*adapter,OriginalUninitialize));
+    assert(Read<std::uint8_t>(uninit,0x20)==0);
     auto uninitHandler=*Read<Handler*>(uninit,0);
     // The same frame/user is forwarded and its return value is preserved.
     // Reset invalidation must already be visible when native cleanup begins.
     atNativeUninitialize=[]() noexcept {
         assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==
-               completion::Result::RecoveryRequired);
+               completion::Result::WrongPhase);
     };
     nativeUninitUser=c.user;
     duringSql=[]() noexcept {
@@ -234,7 +251,56 @@ int main(){
     assert(adapter->SaveRouted(owner,0x802,100,0)==completion::Result::WrongPhase);
     assert(entry(nullptr,&c)==0 && bridgeCalls==uncertainCalls);
     assert(adapter->PendingCount()==1 && nativeReleases==1 && nativeCancels==4);
+    // locking=0 permits another native thread to uninitialize this user.
+    // Cover both a SQL request and rejection before any commit.
+    for(bool rejectDuringPopulate:{false,true}) {
+        adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(OpenSession,nullptr,bind);
+        diamond_v20::binding=&adapter->Binding();
+        nextState=gu::GameActionState::CommittedPendingSaveProof;
+        auto* concurrentUninit=Create();
+        assert(Append(concurrentUninit,OriginalUninitialize));
+        Write<std::uint8_t>(concurrentUninit,0x20,0);
+        user[143]=concurrentUninit;
+        assert(diamond_v291::lifecycle::Install(h,*adapter,OriginalUninitialize));
+        static std::promise<void> cleanupStartedPromise,cleanupDonePromise;
+        static std::future<void> cleanupStarted,cleanupDone;
+        static std::thread cleanupThread;
+        cleanupStartedPromise=std::promise<void>();
+        cleanupDonePromise=std::promise<void>();
+        cleanupStarted=cleanupStartedPromise.get_future();
+        cleanupDone=cleanupDonePromise.get_future();
+        const auto beforeConcurrentMutation=nativeMutations;
+        const auto beforeConcurrentSql=bridgeCalls;
+        const auto waitForCleanup=[]() noexcept {
+            cleanupThread=std::thread([]() {
+                cleanupStartedPromise.set_value();
+                ContextPrefix context{nativeUninitUser,nullptr,0};
+                assert(diamond_v291::lifecycle::Handle(nullptr,&context)==73);
+                cleanupDonePromise.set_value();
+            });
+            cleanupStarted.wait();
+            assert(cleanupDone.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout);
+        };
+        populateSucceeds=!rejectDuringPopulate;
+        if(rejectDuringPopulate)duringPopulate=waitForCleanup;
+        else duringSql=waitForCleanup;
+        assert(entry(nullptr,&c)==0);
+        duringPopulate=nullptr;duringSql=nullptr;
+        cleanupThread.join();
+        populateSucceeds=true;
+        assert(nativeMutations==beforeConcurrentMutation+(rejectDuringPopulate?0:1));
+        assert(bridgeCalls==beforeConcurrentSql+(rejectDuringPopulate?0:1));
+        assert(adapter->PendingCount()==(rejectDuringPopulate?0u:1u));
+        assert(adapter->SaveRouted(owner,0x802,100,0)==(rejectDuringPopulate?
+               completion::Result::IgnoredEvent:completion::Result::WrongPhase));
+        assert(Read<std::uint8_t>(concurrentUninit,0x20)==0);
+        Destroy(concurrentUninit);user[143]=nullptr;
+        diamond_v291::lifecycle::adapter=nullptr;
+        diamond_v291::lifecycle::original=nullptr;
+    }
     Destroy(user[kDiamond]);user[kDiamond]=nullptr;diamond_v20::binding=nullptr;
+    std::puts("NATIVE_LOCKING_ZERO_CLEANUP_WAITS_FOR_ACTIVE_REQUEST=PASS");
+    std::puts("SYNCHRONOUS_SAVE_ROUTE_BEFORE_FINISH=PASS");
     std::puts("HOST_BEGIN_FINISH_AND_QUEUED_EVENTS=PASS");
     std::puts("PENDING_SESSION_AND_RECOVERY_OWNERSHIP=PASS");
     std::puts("NATIVE_SESSION_FACTORY_AND_SQL_SUBSTITUTED=YES");
