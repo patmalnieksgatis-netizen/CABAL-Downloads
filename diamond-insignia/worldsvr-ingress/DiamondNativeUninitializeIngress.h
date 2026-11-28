@@ -21,9 +21,8 @@ inline int Handle(void* layer,diamond_v19::ContextPrefix* context) noexcept {
 // Preserve the native procedure object, locking byte and original return code.
 // The observed target uses locking=0 here. The adapter synchronizes its own
 // request/completion state before this wrapper forwards native cleanup.
-inline bool Install(const diamond_v19::Host& host,
-                    completion::WorldSvrRankUpAdapter& target,
-                    diamond_v19::Handler expectedOriginal=
+inline bool CanInstall(const diamond_v19::Host& host,
+                       diamond_v19::Handler expectedOriginal=
                         reinterpret_cast<diamond_v19::Handler>(kNativeUninitialize)) noexcept {
     if(adapter || !host.exactElfVerified || !host.startupBeforeAnyDispatch ||
        !host.nativeObjectLifetimeVerified || !host.userTable ||
@@ -32,7 +31,14 @@ inline bool Install(const diamond_v19::Host& host,
     if(!map || diamond_v19::Read<std::uint8_t>(map,0x20)>1)return false;
     auto* first=diamond_v19::Read<diamond_v19::Handler*>(map,0);
     auto* end=diamond_v19::Read<diamond_v19::Handler*>(map,8);
-    if(!first || end!=first+1 || *first!=expectedOriginal)return false;
+    return first && end==first+1 && *first==expectedOriginal;
+}
+inline bool Install(const diamond_v19::Host& host,
+                    completion::WorldSvrRankUpAdapter& target,
+                    diamond_v19::Handler expectedOriginal=
+                        reinterpret_cast<diamond_v19::Handler>(kNativeUninitialize)) noexcept {
+    if(!CanInstall(host,expectedOriginal))return false;
+    auto* first=diamond_v19::Read<diamond_v19::Handler*>(host.userTable[kUninitialize],0);
     original=*first;
     adapter=&target;
     *first=&Handle;

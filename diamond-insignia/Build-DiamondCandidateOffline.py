@@ -22,7 +22,7 @@ UNITS = [
     'native/world-save-barrier/DiamondWorldSaveBarrier.cpp',
     'native/grade2-ingress/Diamond0BDASaveReplyGate.cpp',
 ]
-ENTRY = '''#include "worldsvr-ingress/DiamondNativeRankUpV20.h"
+ENTRY = '''#include "worldsvr-ingress/DiamondNativeRuntime.h"
 extern "C" unsigned cabal_diamond_native_abi() noexcept {
     return diamond_v20::kCompletionHostAbi;
 }
@@ -30,6 +30,12 @@ extern "C" int cabal_diamond_native_register(
     const diamond_v19::Host* host, const diamond_v20::Binding* binding) noexcept {
     if(!host || !binding)return static_cast<int>(diamond_v19::Status::Blocked);
     return static_cast<int>(diamond_v20::Register(*host,*binding));
+}
+extern "C" int cabal_diamond_native_install_runtime(
+    const diamond_v19::Host* host,
+    diamond_v291::completion::WorldSvrRankUpAdapter* adapter) noexcept {
+    if(!host || !adapter)return static_cast<int>(diamond_v19::Status::Blocked);
+    return static_cast<int>(diamond_v291::InstallNativeRuntime(*host,*adapter));
 }
 '''
 
@@ -61,8 +67,10 @@ def main():
         library = ctypes.CDLL(str(module))
         library.cabal_diamond_native_abi.restype = ctypes.c_uint
         library.cabal_diamond_native_register.argtypes = [ctypes.c_void_p]*2
-        assert library.cabal_diamond_native_abi() == 0x20261130
+        library.cabal_diamond_native_install_runtime.argtypes = [ctypes.c_void_p]*2
+        assert library.cabal_diamond_native_abi() == 0x20261131
         assert library.cabal_diamond_native_register(None, None) == 0
+        assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
                         'sha256': hashlib.sha256(module.read_bytes()).hexdigest()})
     barrier = [ROOT/UNITS[i] for i in (0, 10, 11)]
@@ -79,9 +87,12 @@ def main():
                *sources, '-l:libodbc.so.2', '-o', executable])
     run([executable])
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
+              'host_abi': '0x20261131',
+              'source_save_ack_ingress_linked': True,
+              'source_combined_startup_linked': True,
               'installation_ready': False, 'native_session_provider_present': False,
               'native_save_routes_connected': False, 'live_sql_executed': False,
-              'server_restarted': False}
+              'server_restarted': False, 'in_game_tested': False}
     (out/'BUILD-REPORT.json').write_text(json.dumps(report, indent=2)+'\n')
     print(json.dumps(report, indent=2))
 

@@ -1,5 +1,13 @@
 # Diamond integration — 28 November 2026
 
+**Latest checkpoint.** The source now also connects the owner save
+acknowledgement and combines the three startup routes with rollback on failed
+registration. See [native save acknowledgement integration](worldsvr-ingress/NATIVE_SAVE_ACK_20261128.md).
+The real native session provider and outgoing save/lifecycle ownership remain
+unimplemented. The build report still marks the candidate unavailable for
+installation. The prepared save-lifetime target trace requires the operator's
+existing SSH relay.
+
 **Later source integration:** the registered handler, owned SQL commit
 record and asynchronous save/readback/reply completion are now connected.
 See [`NATIVE_COMPLETION_20261128.md`](worldsvr-ingress/NATIVE_COMPLETION_20261128.md).

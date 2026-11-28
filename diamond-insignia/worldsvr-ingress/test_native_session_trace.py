@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -22,14 +23,26 @@ class NativeTraceTests(unittest.TestCase):
         source = root / "target.c"
         source.write_text("""
 #include <sys/prctl.h>
+#include <stdint.h>
+#include <string.h>
 #include <unistd.h>
-__attribute__((noinline)) void transition(void) { __asm__ volatile(""); }
-__attribute__((noinline)) void unlink_session(void) { __asm__ volatile(""); }
-__attribute__((noinline)) void remove_link(void) { __asm__ volatile(""); }
+static unsigned char user[512], data[0x2c000], frame[18], context[32];
+__attribute__((noinline)) void transition(void* u, void* c) { __asm__ volatile(""); }
+__attribute__((noinline)) void unlink_session(void* u, void* c) { __asm__ volatile(""); }
+__attribute__((noinline)) void remove_link(void* u, void* c) { __asm__ volatile(""); }
 int main(int argc, char **argv) {
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    uint32_t generation=77, character=24055, flags=0x802;
+    uint64_t data_pointer=(uintptr_t)data, user_pointer=(uintptr_t)user;
+    uint64_t packet_pointer=(uintptr_t)frame, bytes=18;
+    memcpy(user+0xe4,&generation,4); memcpy(user+0xe8,&data_pointer,8);
+    memcpy(data+0xa24,&character,4); memcpy(data+0x1560,&character,4);
+    memcpy(context,&user_pointer,8); memcpy(context+8,&packet_pointer,8);
+    memcpy(context+16,&bytes,8); memcpy(context+24,&generation,4);
+    frame[8]=0xf0; frame[9]=7;
+    memcpy(frame+10,&character,4); memcpy(frame+14,&flags,4);
     for (;;) {
-        if (argc == 1) { transition(); unlink_session(); remove_link(); }
+        if (argc == 1) { transition(user,context); unlink_session(user,context); remove_link(user,context); }
         usleep(10000);
     }
 }
@@ -49,14 +62,17 @@ int main(int argc, char **argv) {
         namespace = {}
         exec(WORKER, namespace)
         namespace["WORLD_SHA"] = hashlib.sha256(self.target.read_bytes()).hexdigest()
-        source = namespace["GDB_SOURCE"]
-        for address, name in (("0xb0acd0", "transition"), ("0xb0afd0", "unlink_session"),
-                              ("0xb0b260", "remove_link")):
-            source = source.replace(address, self.symbols[name])
-        namespace["GDB_SOURCE"] = source
+        namespace["LIFECYCLE_SITES"] = tuple(
+            (int(self.symbols[name],16),label) for name,label in
+            (("transition","world_transition"),("unlink_session","unlink"),
+             ("remove_link","remove_link")))
+        namespace["SAVE_SITES"] = tuple(
+            (int(self.symbols[name],16),label) for name,label in
+            (("transition","save"),("unlink_session","owner_ack"),
+             ("remove_link","transport_close")))
         return namespace
 
-    def run_fixture(self, namespace, idle=False, expect_failure=False):
+    def run_fixture(self, namespace, idle=False, expect_failure=False, save_lifetime=False):
         output = io.StringIO()
         target = subprocess.Popen([str(self.target), *(["idle"] if idle else [])])
         try:
@@ -65,7 +81,8 @@ int main(int argc, char **argv) {
                     with self.assertRaises(RuntimeError):
                         namespace["run"](target.pid, DEBUGGER, 0.1)
                 else:
-                    namespace["run"](target.pid, DEBUGGER, 0.1 if idle else 5)
+                    namespace["run"](target.pid, DEBUGGER, 0.1 if idle else 5,
+                                     save_lifetime=save_lifetime)
             self.assertIsNone(target.poll())
             status = Path(f"/proc/{target.pid}/status").read_text()
             self.assertRegex(status, r"TracerPid:\s+0\b")
@@ -83,6 +100,24 @@ int main(int argc, char **argv) {
         output = self.run_fixture(self.fixture(), idle=True)
         self.assertNotIn("DIAMOND_CALL ", output)
         self.assertIn("DIAMOND_TRACE_DETACHED", output)
+
+    def test_save_profile_reads_owner_and_queue_generation(self):
+        output = self.run_fixture(self.fixture(), save_lifetime=True)
+        rows = [json.loads(line[len("DIAMOND_CALL "):]) for line in output.splitlines()
+                if line.startswith("DIAMOND_CALL ")]
+        self.assertEqual(len(rows),40)
+        for row in rows:
+            state = row["state"]
+            self.assertEqual(state["character"],24055)
+            self.assertEqual(state["generation"],77)
+            self.assertEqual(state["save_character_field"],24055)
+            self.assertEqual(state["pending"],[0,0,0])
+            self.assertNotIn("snapshot_incomplete",state)
+            if row["event"] == "owner_ack":
+                self.assertEqual(state["queued_generation"],77)
+                self.assertEqual(state["packet_command"],2032)
+                self.assertEqual(state["save_flags"],0x802)
+        self.assertIn("DIAMOND_TRACE_DETACHED",output)
 
     def test_source_error_detaches(self):
         namespace = self.fixture()

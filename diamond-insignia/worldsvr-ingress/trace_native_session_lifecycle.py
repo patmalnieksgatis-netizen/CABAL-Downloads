@@ -2,6 +2,7 @@
 """Bounded native call trace for the operator's isolated CABAL test VM."""
 import subprocess
 import shutil
+import argparse
 
 WORKER = r'''
 import hashlib
@@ -14,6 +15,13 @@ import tempfile
 import time
 
 WORLD_SHA = "caec7772acd22fd8918cfac386845c644451781e48c51975eaefed334c6705c3"
+LIFECYCLE_SITES = ((0xb0acd0, "world_transition"),
+                   (0xb0afd0, "unlink"), (0xb0b260, "remove_link"))
+SAVE_SITES = ((0x7deb00, "save"), (0x8be440, "save_pack"),
+              (0x7e14d0, "save_route"), (0x7debd0, "ipc_ack"),
+              (0x7ded30, "owner_ack"), (0x7df520, "uninitialize"),
+              (0xad6060, "data_reset"), (0xb3cd90, "transport_close"),
+              (0xb0afd0, "unlink"), (0xb0b260, "remove_link"))
 
 GDB_SOURCE = r"""
 import gdb
@@ -24,6 +32,52 @@ breaks = []
 if hashlib.sha256(Path("/proc/TRACE_PID/exe").read_bytes()).hexdigest() != "TRACE_SHA":
     raise RuntimeError("WORLD_CHANGED_DURING_ATTACH")
 hits = 0
+def snapshot(label):
+    if label not in ("save", "save_pack", "save_route", "ipc_ack", "owner_ack",
+                     "uninitialize", "data_reset", "transport_close"):
+        return {}
+    state = {}
+    def number(at, size):
+        return int.from_bytes(gdb.selected_inferior().read_memory(at, size), "little")
+    try:
+        first = int(gdb.parse_and_eval("$rdi"))
+        second = int(gdb.parse_and_eval("$rsi"))
+        user = data = packet = 0
+        if label == "data_reset":
+            data = first
+        elif label == "save_route":
+            packet, data = first, second
+            state["packet_bytes"] = number(packet + 4, 4)
+            state["packet_command"] = number(packet + 12, 2)
+            state["saved_character"] = number(packet + 14, 4)
+            state["save_flags"] = number(packet + 14 + 0x15ec, 4)
+        elif label in ("owner_ack", "ipc_ack"):
+            packet = number(second + 8, 8)
+            state["queued_bytes"] = number(second + 16, 8)
+            state["queued_generation"] = number(second + 24, 4)
+            if label == "owner_ack":
+                user = number(second, 8)
+            state["packet_command"] = number(packet + 8, 2)
+            state["saved_character"] = number(packet + 10, 4)
+            state["save_flags"] = number(packet + 14, 4)
+        else:
+            user = first
+        if user:
+            state["user"] = hex(user)
+            state["generation"] = number(user + 0xe4, 4)
+            data = number(user + 0xe8, 8)
+        if data:
+            state["data"] = hex(data)
+            state["character"] = number(data + 0xa24, 4)
+            state["save_character_field"] = number(data + 0x1560, 4)
+            state["pending"] = [number(data + offset, 8) for offset in
+                                (0x2b7b8, 0x2b7c0, 0x2b7c8)]
+            state["pending_status"] = [number(data + offset, 4) for offset in
+                                       (0x2b7e0, 0x2b7e4, 0x2b7e8)]
+    except (gdb.error, ValueError, OverflowError):
+        state["snapshot_incomplete"] = True
+    return state
+
 class Capture(gdb.Breakpoint):
     def __init__(self, address, label):
         self.label = label
@@ -39,22 +93,23 @@ class Capture(gdb.Breakpoint):
                 frame = frame.older()
         except gdb.error:
             pass
-        gdb.write("DIAMOND_CALL " + json.dumps(dict(event=self.label, frames=frames)) + "\n")
+        gdb.write("DIAMOND_CALL " + json.dumps(dict(event=self.label, frames=frames,
+                                                   state=snapshot(self.label))) + "\n")
         gdb.flush()
-        return hits >= 12
-for address, label in ((0xb0acd0, "world_transition"),
-                       (0xb0afd0, "unlink"),
-                       (0xb0b260, "remove_link")):
+        return hits >= TRACE_LIMIT
+for address, label in TRACE_SITES:
     breaks.append(Capture(address, label))
 gdb.write("DIAMOND_TRACE_READY\n")
 gdb.flush()
 """
 
-def run(pid, debugger, seconds=45):
+def run(pid, debugger, seconds=45, save_lifetime=False):
     target = Path("/proc") / str(pid)
     if pid <= 1 or hashlib.sha256((target / "exe").read_bytes()).hexdigest() != WORLD_SHA:
         raise RuntimeError("WORLD_PROFILE_DIFFERS")
     source = GDB_SOURCE.replace("TRACE_PID", str(pid)).replace("TRACE_SHA", WORLD_SHA)
+    source = source.replace("TRACE_SITES", repr(SAVE_SITES if save_lifetime else LIFECYCLE_SITES))
+    source = source.replace("TRACE_LIMIT", "40" if save_lifetime else "12")
     with tempfile.TemporaryDirectory(prefix="diamond-lifecycle-") as folder:
         script = Path(folder) / "trace.py"
         script.write_text(source)
@@ -171,6 +226,9 @@ def run(pid, debugger, seconds=45):
 '''
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--save-lifetime', action='store_true')
+    args = parser.parse_args()
     pid = int(subprocess.check_output(
         ["docker", "exec", "cabal_main", "supervisorctl", "pid", "WorldSvr_01_01"],
         text=True, timeout=15).strip())
@@ -197,7 +255,7 @@ def main():
             raise RuntimeError("WORLD_HOST_PID_NOT_UNIQUE")
         namespace = {}
         exec(compile(WORKER, "<diamond-trace-worker>", "exec"), namespace)
-        namespace["run"](found[0], debugger)
+        namespace["run"](found[0], debugger, save_lifetime=args.save_lifetime)
     else:
         location = subprocess.run(
             ["docker", "exec", "cabal_main", "sh", "-c", "command -v gdb"],
@@ -205,7 +263,7 @@ def main():
         debugger = location.stdout.strip()
         if location.returncode or not debugger.startswith("/"):
             raise RuntimeError("GDB_UNAVAILABLE")
-        payload = WORKER + "\nrun(" + str(pid) + ", " + repr(debugger) + ")\n"
+        payload = WORKER + "\nrun(" + str(pid) + ", " + repr(debugger) + ", save_lifetime=" + repr(args.save_lifetime) + ")\n"
         result = subprocess.run(["docker", "exec", "-i", "cabal_main", "python3", "-"],
                                 input=payload, text=True)
         if result.returncode:

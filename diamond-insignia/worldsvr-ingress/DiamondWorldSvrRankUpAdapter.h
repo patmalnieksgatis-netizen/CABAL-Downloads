@@ -5,6 +5,11 @@
 
 namespace diamond_v291::completion {
 
+struct NativeAckObservation {
+    std::uint64_t receiveEpoch=0;
+    std::uint32_t outstandingAtAck=0;
+};
+
 // Implementations own an actual native lifetime/save lease. Acquisition must
 // try rather than wait for a pending operation on the same account. Destruction
 // must not release uncertain saves. The adapter has process lifetime.
@@ -16,6 +21,9 @@ public:
     virtual bool Populate(real_gamedata::RealServer01OdbcContext&,
                           real_gamedata::Real0BDAHost&) noexcept=0;
     virtual void CancelBeforeCommit() noexcept=0;
+    // Capture the native save ordering before its original handler clears
+    // pending state. The provider must observe every competing native save.
+    virtual bool ObserveSaveAck(NativeAckObservation&) noexcept=0;
 };
 using AcquireSession = std::unique_ptr<NativeSession> (*)(
     void*,void*,const diamond_v19::ContextPrefix&) noexcept;
@@ -86,6 +94,38 @@ public:
         const auto result=entry->completion->OnItcSaveAck(
             owner,packet,bytes,epoch,outstanding);
         if(result==Result::Completed)Remove(owner.userNum,entry);
+        return result;
+    }
+    // Native ITC2032 delivery. Keep the operation and session alive while the
+    // original handler runs, then reconcile under the same operation lock.
+    int DispatchNativeSaveAck(void* layer,diamond_v19::ContextPrefix* context,
+                              std::uint32_t generation,
+                              diamond_v19::Handler original) noexcept {
+        if(!original)return 0;
+        if(!context || !context->user || !context->frame || context->length!=18)
+            return original(layer,context);
+        auto entry=FindNative(context->user,generation);
+        if(!entry)return original(layer,context);
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        // The queued frame belongs to the dispatcher until this call returns.
+        // Retain its bytes across the original handler as well as its identity.
+        std::array<unsigned char,18> packet{};
+        std::memcpy(packet.data(),context->frame,packet.size());
+        if(packet[8]!=0xf0 || packet[9]!=7 ||
+           diamond_v19::Read<std::uint32_t>(packet.data(),10)!=entry->owner.characterIdx)
+            return original(layer,context);
+        NativeAckObservation observation{};
+        const bool captured=entry->session->HeldSessionMatches(entry->owner) &&
+                            entry->session->ObserveSaveAck(observation);
+        if(!captured || !entry->completion)InterruptEntry(*entry);
+        const int result=original(layer,context);
+        if(result!=0)InterruptEntry(*entry);
+        if(captured && !entry->interrupted && entry->completion) {
+            const auto completed=entry->completion->OnItcSaveAck(
+                entry->owner,packet.data(),packet.size(),observation.receiveEpoch,
+                observation.outstandingAtAck);
+            if(completed==Result::Completed)Remove(entry->owner.userNum,entry);
+        }
         return result;
     }
     // Invoked for either disconnection or timeout of this operation. A new
@@ -222,6 +262,13 @@ private:
         std::lock_guard<std::mutex> lock(registryMutex_);
         auto it=pending_.find(user);
         return it==pending_.end()?nullptr:it->second;
+    }
+    std::shared_ptr<Pending> FindNative(const void* user,std::uint32_t generation) const {
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        for(const auto& entry:pending_)
+            if(entry.second->nativeUser==user &&
+               entry.second->owner.sessionGeneration==generation)return entry.second;
+        return nullptr;
     }
     void Remove(std::uint32_t user,const std::shared_ptr<Pending>& expected) {
         std::lock_guard<std::mutex> lock(registryMutex_);
