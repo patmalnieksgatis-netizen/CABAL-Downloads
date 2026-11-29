@@ -2,8 +2,8 @@
 param([string]$SshTarget='root@192.168.56.101',[switch]$SaveLifetime)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$url='https://raw.githubusercontent.com/patmalnieksgatis-netizen/CABAL-Downloads/f6bd44d2d4c3ae0d2bae5a281fc503d823caa202/diamond-insignia/worldsvr-ingress/trace_native_session_lifecycle.py'
-$expected='5b6e47239c55c6da6b28f8a43a9d42706bbceb80620202029571464d48168eb3'
+$url='https://raw.githubusercontent.com/patmalnieksgatis-netizen/CABAL-Downloads/0dbac73e2efa5e0ebb43f529acef998c2251de6e/diamond-insignia/worldsvr-ingress/trace_native_session_lifecycle.py'
+$expected='b632c9b1f2e07b091e5dd3f8b514728d89b4b279d8b0a5c432139ed5f020019f'
 $temp=Join-Path $env:TEMP ('Diamond-Trace-'+[guid]::NewGuid().ToString('N')+'.py')
 $folder=Join-Path $env:USERPROFILE 'Downloads'
 [void][IO.Directory]::CreateDirectory($folder)
