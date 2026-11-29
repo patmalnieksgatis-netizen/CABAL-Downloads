@@ -81,12 +81,13 @@ def main():
         library.cabal_diamond_native_install_runtime.argtypes = [ctypes.c_void_p]*2
         library.cabal_diamond_native_lifecycle_queue.argtypes = [ctypes.c_void_p]*2
         assert library.cabal_diamond_native_lifecycle_queue(None,None) == 0
-        assert library.cabal_diamond_native_abi() == 0x20261133
+        assert library.cabal_diamond_native_abi() == 0x20261134
         assert library.cabal_diamond_native_register(None, None) == 0
         assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
                         'sha256': hashlib.sha256(module.read_bytes()).hexdigest()})
     barrier = [ROOT/'worldsvr-ingress/DiamondNativeRankUpCompletion.cpp',
+               ROOT/'worldsvr-ingress/DiamondNativeCommittedMutation.cpp',
                ROOT/'native/world-save-barrier/DiamondWorldSaveBarrier.cpp',
                ROOT/'native/grade2-ingress/Diamond0BDASaveReplyGate.cpp']
     for name in ('test_native_rankup_v20', 'test_native_rankup_completion'):
@@ -110,9 +111,10 @@ def main():
                *sources, '-l:libodbc.so.2', '-o', executable])
     run([executable])
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
-              'host_abi': '0x20261133',
+              'host_abi': '0x20261134',
               'source_save_ack_ingress_linked': True,
               'source_native_committed_mutation_linked': True,
+              'source_native_session_mutation_connected': True,
               'source_combined_startup_linked': True,
               'source_deferred_lifecycle_routes': ['USER143', 'OTHER1', 'OTHER2'],
               'installation_ready': False, 'native_session_provider_present': False,

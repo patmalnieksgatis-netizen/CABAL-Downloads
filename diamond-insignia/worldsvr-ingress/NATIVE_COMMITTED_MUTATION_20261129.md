@@ -57,8 +57,10 @@ with the same fixture compiled without the clone macro.
 
 ## Integration still required
 
-The concrete NativeSession provider must call this helper from ApplyCommitted
-under its actual owner lease. That provider is still absent. Save reservation,
+NativeSession now calls this helper from its default ApplyCommitted implementation
+using a constructor-supplied NativeMutationBinding. The current connection is
+described in NATIVE_SESSION_MUTATION_20261129.md. A concrete acquisition provider
+with a real owner lease remains absent. Save reservation,
 publication hooks, rank-state loading and native progression synchronization
 remain required. An offline helper test does not establish game compatibility
 or allow installation_ready to become true.

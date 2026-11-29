@@ -1,3 +1,7 @@
+NativeSession mutation wiring is described in
+[NATIVE_SESSION_MUTATION_20261129.md](NATIVE_SESSION_MUTATION_20261129.md).
+The current host ABI is 0x20261134. Installation readiness remains false.
+
 Native committed inventory/WExp mutation is described in
 [NATIVE_COMMITTED_MUTATION_20261129.md](NATIVE_COMMITTED_MUTATION_20261129.md).
 Its concrete session provider and save publication bindings remain incomplete.

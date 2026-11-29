@@ -36,9 +36,51 @@ static int OriginalUninitialize(void*,ContextPrefix*) {
     if(atNativeUninitialize)atNativeUninitialize();
     return 73;
 }
+static completion::NativeMutationBinding nativeBinding{};
+static bool exerciseNativeMutation=false,partialConsume=false,reenterConsume=false;
+static unsigned actualConsumes=0,nativeReplies=0;
+static std::vector<unsigned char> nativeMemory;
+static rg::RankUpCommitRecord nativeRecord;
+static completion::NativeSession* activeSession=nullptr;
+static void ConsumeBoundItems(void* data,int reason,std::uint32_t item,std::uint32_t mode,
+                              std::uint32_t quantity,std::uint16_t* slots,int count) {
+    assert(data==nativeMemory.data() && reason==0xc834 && item==33554961);
+    assert(mode==1 && quantity==100 && count==1 && slots[0]==3);
+    assert(Read<std::int64_t>(data,0x16e0)==5000);
+    ++actualConsumes;
+    if(reenterConsume)assert(!activeSession->ApplyCommitted(nativeRecord));
+    Write<std::uint64_t>(data,0x6508+48*3+24,partialConsume?949:899);
+}
+static void PrepareNativeRecord() {
+    nativeMemory.assign(0x6508+48*522,0);
+    auto* data=nativeMemory.data();
+    Write<std::uint32_t>(data,0xa24,24055);
+    Write<std::int64_t>(data,0x16e0,35000);
+    Write<std::int64_t>(data,0x16e8,90000);
+    Write<std::int64_t>(data,0x16f0,7);
+    auto* item=data+0x6508+48*3;
+    Write<std::uint32_t>(item,0,47);Write<std::uint32_t>(item,4,1);
+    Write<std::uint64_t>(item,8,33554961);Write<std::uint64_t>(item,16,101);
+    Write<std::uint64_t>(item,24,999);
+    nativeRecord={};nativeRecord.sessionGeneration=77;
+    auto& o=nativeRecord.operation;
+    o.userNum=5005;o.characterIdx=24055;o.durableIntent=998877;
+    o.expectedRevision=5;o.appliedRevision=6;o.command=1;o.newBadgeGrade=2;
+    o.beforeWexp={35000,90000,7};o.afterWexp={5000,90000,30007};o.newTickets=899;
+    nativeRecord.inventoryBefore.resize(30);
+    std::memcpy(nativeRecord.inventoryBefore.data(),item+8,24);
+    Write<std::uint16_t>(nativeRecord.inventoryBefore.data(),24,47);
+    nativeRecord.inventoryAfter=nativeRecord.inventoryBefore;
+    Write<std::uint64_t>(nativeRecord.inventoryAfter.data(),16,899);
+    nativeRecord.selectedSlots={{3,47,101}};
+    auto& plan=nativeRecord.ticketDebit;
+    plan.status=gu::SelectionVerdict::ExactDebitPlan;plan.exactPlannedDebit=100;
+    plan.selectedCount=1;plan.selectedUnits=999;plan.slots[0]={3,999,100,899,false};
+    nativeBinding={data,nativeMemory.size(),ConsumeBoundItems};
+}
 struct Port final:completion::NativeSession {
     const void* nativeUser=nullptr;
-    explicit Port(const void* user=nullptr):nativeUser(user){}
+    explicit Port(const void* user=nullptr):NativeSession(nativeBinding),nativeUser(user){}
     ~Port(){++nativeDestroyed;}
     completion::Identity Owner() const noexcept override {return {5005,24055,77,998877};}
     bool Populate(rg::RealServer01OdbcContext& transaction,rg::Real0BDAHost&) noexcept override {
@@ -56,7 +98,10 @@ struct Port final:completion::NativeSession {
         return ackObservationSucceeds;
     }
     bool HeldSessionMatches(const completion::Identity&) noexcept override{return true;}
-    bool ApplyCommitted(const rg::RankUpCommitRecord&) noexcept override{++nativeMutations;return true;}
+    bool ApplyCommitted(const rg::RankUpCommitRecord& record) noexcept override {
+        ++nativeMutations;
+        return exerciseNativeMutation ? NativeSession::ApplyCommitted(record) : true;
+    }
     bool ReserveSave(completion::SaveReservation& r) noexcept override{r={0x802,0,100};return true;}
     bool PublishSave(const completion::SaveReservation&) noexcept override {
         if(duringPublish)duringPublish();
@@ -64,14 +109,16 @@ struct Port final:completion::NativeSession {
     }
     completion::ReplyConnection ConnectionForReply(const completion::Identity&) noexcept override{return completion::ReplyConnection::Open;}
     bool ReplyAbiVerified() const noexcept override{return true;}
-    bool SendRankUpSuccess(const completion::Identity&,const std::array<std::uint8_t,7>&) noexcept override{return true;}
+    bool SendRankUpSuccess(const completion::Identity&,const std::array<std::uint8_t,7>&) noexcept override{++nativeReplies;return true;}
     void ReleaseAfterReconciliation(const completion::Identity&) noexcept override{++nativeReleases;}
 };
 static Port port;
 static std::unique_ptr<completion::NativeSession> OpenSession(
     void*,void*,const ContextPrefix& ctx) noexcept {
     if(duringAcquire)duringAcquire();
-    return std::make_unique<Port>(ctx.user);
+    auto session=std::make_unique<Port>(ctx.user);
+    activeSession=session.get();
+    return session;
 }
 // Process-lifetime host, matching the native callback binding lifetime.
 static std::unique_ptr<completion::WorldSvrRankUpAdapter> adapter;
@@ -95,6 +142,7 @@ gu::GameActionResult Execute0BDARealServer01(const void*,const void*,std::size_t
         o.expectedRevision=5;o.appliedRevision=6;o.command=1;o.newBadgeGrade=2;
         o.beforeWexp={35000,90000,7};o.afterWexp={5000,90000,30007};o.newTickets=899;
         record->inventoryBefore.resize(30);record->inventoryAfter.resize(30);
+        if(exerciseNativeMutation)*record=nativeRecord;
         if(nextState==gu::GameActionState::CommittedPendingSaveProof)
             h.transaction->committedRankUp=std::move(record);
         else h.transaction->recoveryRankUp=std::move(record);
@@ -283,6 +331,49 @@ int main(){
         deliver(0);assert(adapter->PendingCount()==0);
     }
 
+    // Exercise the inherited NativeSession implementation through registered
+    // 0BDA, rather than replacing ApplyCommitted with a success boolean.
+    exerciseNativeMutation=true;PrepareNativeRecord();reset();
+    duringPublish=[]() noexcept {
+        std::vector<unsigned char> packet(0x5433);
+        Write<std::uint16_t>(packet.data(),0,0xc8f3);
+        Write<std::uint32_t>(packet.data(),4,packet.size());
+        Write<std::uint16_t>(packet.data(),12,46);
+        Write<std::uint32_t>(packet.data(),14+0x0d,24055);
+        Write<std::uint32_t>(packet.data(),14+0x15ec,0x802);
+        for(const auto offset:{0u,8u,16u})
+            Write<std::int64_t>(packet.data(),14+0x99+offset,
+                Read<std::int64_t>(nativeMemory.data(),0x16e0+offset));
+        assert(adapter->NativeSaveRouted({5005,24055,77,998877},packet.data(),packet.size(),100,0)
+               ==completion::Result::SaveObserved);
+    };
+    const auto consumeBefore=actualConsumes,repliesBefore=nativeReplies;
+    const auto releasesBefore=nativeReleases;
+    assert(entry(nullptr,&c)==0 && actualConsumes==consumeBefore+1);
+    assert(Read<std::uint64_t>(nativeMemory.data(),0x6508+48*3+24)==899);
+    assert(nativeReplies==repliesBefore && nativeReleases==releasesBefore);
+    assert(save_ack::Handle(nullptr,&queued.prefix)==0 && adapter->PendingCount()==0);
+    assert(nativeReplies==repliesBefore+1 && nativeReleases==releasesBefore+1);
+    for(bool reentrant:{false,true}) {
+        PrepareNativeRecord();reset();
+        partialConsume=!reentrant;reenterConsume=reentrant;
+        const auto oldReplies=nativeReplies;const auto oldReleases=nativeReleases;
+        const auto oldConsumes=actualConsumes;
+        assert(entry(nullptr,&c)==0 && actualConsumes==oldConsumes+1);
+        assert(nativeReplies==oldReplies && nativeReleases==oldReleases);
+        assert(adapter->PendingCount()==1);
+        assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==0 && queue.calls.empty());
+        assert(save_ack::Handle(nullptr,&queued.prefix)==0);
+        assert(nativeReplies==oldReplies && nativeReleases==oldReleases);
+        const auto oldBridge=bridgeCalls;
+        assert(entry(nullptr,&c)==0 && bridgeCalls==oldBridge && actualConsumes==oldConsumes+1);
+        partialConsume=false;reenterConsume=false;
+    }
+    exerciseNativeMutation=false;nativeBinding={};
+    duringPublish=[]() noexcept {
+        assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==completion::Result::SaveObserved);
+    };
+    std::cout<<"REGISTERED_DIAMOND_TO_BOUND_NATIVE_MUTATION_AND_SAVE_ACK=PASS\n";
     // Acquisition itself can invoke native lifecycle code before it returns.
     reset();nativeUninitUser=&cleanupContext;
     duringAcquire=[]() noexcept {

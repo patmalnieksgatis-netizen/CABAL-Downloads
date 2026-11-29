@@ -1,6 +1,7 @@
 #pragma once
 #include "DiamondNativeRankUpV20.h"
 #include "DiamondDeferredLifecycle.h"
+#include "DiamondNativeCommittedMutation.h"
 #include <map>
 #include <mutex>
 
@@ -12,13 +13,43 @@ struct NativeAckObservation {
 
 // The provider owns the actual native lifetime/save lease. Transport closure
 // can coexist with a held character lease until deferred teardown is replayed.
+struct NativeMutationBinding {
+    void* userData=nullptr;
+    std::size_t readableBytes=0;
+    native_mutation::ConsumeItems consume=nullptr;
+};
 class NativeSession : public NativePort {
 public:
+    explicit NativeSession(NativeMutationBinding mutation={}) noexcept:mutation_(mutation){}
+    bool ApplyCommitted(const real_gamedata::RankUpCommitRecord& record) noexcept override {
+        const auto owner=Owner();
+        if(mutationAttempted_) {
+            mutationInDoubt_=true;
+            return false;
+        }
+        if(!RankUpCompletion::CloneEnabled() || !mutation_.userData || !mutation_.consume ||
+           owner.userNum!=record.operation.userNum ||
+           owner.characterIdx!=record.operation.characterIdx ||
+           owner.sessionGeneration!=record.sessionGeneration ||
+           owner.intent!=record.operation.durableIntent ||
+           !HeldSessionMatches(owner))
+            return false;
+        // Consume the attempt before invoking native notifications, which can
+        // reenter this session. The SQL commit already owns the durable intent.
+        mutationAttempted_=true;
+        const auto outcome=native_mutation::ApplyCommitted(
+            mutation_.userData,mutation_.readableBytes,record,mutation_.consume);
+        return outcome==native_mutation::Outcome::Applied &&
+               !mutationInDoubt_ && HeldSessionMatches(owner);
+    }
     virtual Identity Owner() const noexcept=0;
     virtual bool Populate(real_gamedata::RealServer01OdbcContext&,
                           real_gamedata::Real0BDAHost&) noexcept=0;
     virtual void CancelBeforeCommit() noexcept=0;
     virtual bool ObserveSaveAck(NativeAckObservation&) noexcept=0;
+private:
+    NativeMutationBinding mutation_{};
+    bool mutationAttempted_=false,mutationInDoubt_=false;
 };
 using AcquireSession = std::unique_ptr<NativeSession> (*)(
     void*,void*,const diamond_v19::ContextPrefix&) noexcept;
