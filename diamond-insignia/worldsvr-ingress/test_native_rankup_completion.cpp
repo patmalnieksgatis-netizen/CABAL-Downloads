@@ -77,7 +77,8 @@ static std::vector<unsigned char> nativeSave() {
         for(std::size_t i=0;i<n;++i)packet[offset+i]=value>>(8*i);
     };
     put(0,0xc8f3,2);put(4,packet.size(),4);put(12,46,2);
-    put(14,24055,4);put(14+0x15ec,0x802,4);
+    put(14,69328,4); // Native field +0x1560 is independent of character ID.
+    put(14+0x0d,24055,4);put(14+0x15ec,0x802,4);
     put(14+0x99,5000,8);put(14+0xa1,90000,8);put(14+0xa9,30007,8);
     return packet;
 }
@@ -163,7 +164,7 @@ int main(){
             case 0:packed[0]=0;break;
             case 1:packed[4]++;break;
             case 2:packed[12]=47;break;
-            case 3:packed[14]++;break;
+            case 3:packed[14+0x0d]++;break;
             case 4:packed[14+0x99]++;break;
             case 5:packed[14+0xa1]++;break;
             case 6:packed[14+0xa9]++;break;
@@ -182,6 +183,18 @@ int main(){
         assert(x.OnNativeSaveRouted(identity(),packed.data(),packed.size(),100,0)==c::Result::SaveObserved);
         assert(x.OnSaveAck(identity(),packet.data(),packet.size(),101,1)==c::Result::Completed);
         assert(p.sends==1 && p.releases==1 && reads==1);
+    }
+    {
+        events.clear();reads=0;
+        Port p;currentPort=&p;c::RankUpCompletion x(p,identity());
+        assert(x.AcceptCommitted(record(),"fixture-no-connection")==c::Result::WaitingForAck);
+        auto packed=nativeSave();
+        // A matching value in the unrelated first body field cannot attest
+        // a different character serialized in the actual character field.
+        for(int i=0;i<4;++i)packed[14+i]=24055u>>(8*i);
+        packed[14+0x0d]++;
+        assert(x.OnNativeSaveRouted(identity(),packed.data(),packed.size(),100,0)==c::Result::RecoveryRequired);
+        assert(x.HasRetainedEvidence() && p.sends==0 && p.releases==0 && reads==0);
     }
     for (bool sameFlags : {false,true}) {
         // A newer save for this character can replace WExp even when its

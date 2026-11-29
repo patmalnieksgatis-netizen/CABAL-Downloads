@@ -1,5 +1,11 @@
 # Diamond integration — 28 November 2026
 
+**29 November correction.** The operator save-lifetime trace is received.
+It disproved the previous save-body identity interpretation. The native buffer
+check now uses the independently verified frame offset 27. It also identified
+the IPC42 save sender used by the observed teardown path. See
+[save layout correction](worldsvr-ingress/NATIVE_SAVE_LAYOUT_20261129.md).
+
 **Latest checkpoint.** The source now also connects the owner save
 acknowledgement and combines the three startup routes with rollback on failed
 registration. See [native save acknowledgement integration](worldsvr-ingress/NATIVE_SAVE_ACK_20261128.md).

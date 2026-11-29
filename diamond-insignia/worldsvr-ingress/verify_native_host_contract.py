@@ -188,12 +188,16 @@ def audit_material_debit_and_saved_slot(world):
                 runtime_hooks_verified=False,live_character_modified=False)
 
 
-def audit_native_save_header(world):
+def audit_native_save_header(world,dba):
     u=Uc(UC_ARCH_X86,UC_MODE_64)
-    for at,n in ((0x7de000,0x1000),(0x8be000,0x1000),(0x38000000,0x80000)):
+    for at,n in ((0x7dd000,0x2000),(0x8be000,0x1000),
+                 (0x53a000,0x1000),(0x38000000,0x80000)):
         u.mem_map(at,n)
     u.mem_write(0x7deb5e,world.read(0x7deb5e,0x7deb88-0x7deb5e))
     u.mem_write(0x8be485,world.read(0x8be485,0x8be4a9-0x8be485))
+    u.mem_write(0x8be647,world.read(0x8be647,0x8be657-0x8be647))
+    u.mem_write(0x7dda70,world.read(0x7dda70,0x7ddaa8-0x7dda70))
+    u.mem_write(0x53abf4,dba.read(0x53abf4,0x53ac24-0x53abf4))
     stack,data=0x38060000,0x38001000
     packet=stack-0x4d020
     u.reg_write(UC_X86_REG_RBP,stack)
@@ -204,16 +208,42 @@ def audit_native_save_header(world):
     assert struct.unpack_from('<H',raw,12)[0]==46
     u.mem_write(stack-0x240,struct.pack('<Q',data))
     u.mem_write(stack-0x248,struct.pack('<Q',packet+14))
-    u.mem_write(data+0x1560,struct.pack('<I',24055))
+    u.mem_write(data+0x1560,struct.pack('<I',69328))
+    u.mem_write(data+0xa24,struct.pack('<I',24055))
     u.emu_start(0x8be485,0x8be4a9,count=50)
-    assert struct.unpack('<I',u.mem_read(packet+14,4))[0]==24055
+    assert struct.unpack('<I',u.mem_read(packet+14,4))[0]==69328
+    u.reg_write(UC_X86_REG_RDI,data)
+    u.reg_write(UC_X86_REG_RAX,packet+14)
+    u.emu_start(0x8be647,0x8be657,count=20)
+    assert struct.unpack('<I',u.mem_read(packet+14+0x0d,4))[0]==24055
+    u.mem_write(packet+14+0x15ec,struct.pack('<I',0x802))
+    u.reg_write(UC_X86_REG_R12,packet)
+    u.emu_start(0x53abf4,0x53ac24,count=30)
+    expected_ack=struct.pack('<HHIHII',0xb7e2,18,0,47,24055,0x802)
+    assert bytes(u.mem_read(stack-0xa0,18))==expected_ack
     # The final size update adds the fixed header/body prefix to variable data.
     assert world.read(0x7debaa,5)==bytes.fromhex('0533540000')
+    # Normal character selection / disconnect uses a distinct IPC42 envelope.
+    # The shared packed character body starts at +0x23 in that envelope.
+    u.emu_start(0x7dda70,0x7ddaa8,count=30)
+    transition=stack-0x4d030
+    assert struct.unpack('<H',u.mem_read(transition,2))[0]==0xc8f3
+    assert struct.unpack('<H',u.mem_read(transition+12,2))[0]==42
+    assert u.reg_read(UC_X86_REG_RDI)==transition+0x23
+    assert world.read(0x7ddc1d,7)==bytes.fromhex('4181c648540000')
+    call=world.read(0x7ddc8a,5)
+    assert call[0]==0xe8 and 0x7ddc8f+struct.unpack('<i',call[1:])[0]==0x7e1360
     return dict(header_bytes=14,magic='0xC8F3',command=46,
                 frame_length_offset=4,command_offset=12,
-                save_character_offset=14,native_save_character_field='0x1560',
+                save_character_offset=14+0x0d,native_save_character_field='0xA24',
+                first_body_field_native_offset='0x1560',
+                first_body_field_is_character=False,
                 minimum_fixed_prefix='0x5433',
                 original_header_and_character_store_executed=True,
+                dba_ack_character_and_flags_echo_executed=True,
+                transition_save=dict(command=42,body_offset=35,
+                                     character_offset=48,minimum_fixed_prefix='0x5448',
+                                     native_send_entry='0x7E1360'),
                 variable_inventory_layout_validated=False)
 
 
@@ -407,7 +437,7 @@ def audit(world_path, dba_path):
             'owner_queue_conversion':audit_ack_queue(world),
             'uninitialize_boundary':audit_uninitialize_boundary(world),
             'native_material_debit':audit_material_debit_and_saved_slot(world),
-            'native_save_header':audit_native_save_header(world),
+            'native_save_header':audit_native_save_header(world,dba),
             'cmd47_pending_qword_offsets':[hex(x) for x in pending_offsets],
             'cmd47_status_dword_offsets':[hex(x) for x in status_offsets],
             'cmd47_flag_bits':[hex(x) for x in flag_bits],

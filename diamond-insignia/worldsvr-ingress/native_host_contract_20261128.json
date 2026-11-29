@@ -385,11 +385,22 @@
     "command": 46,
     "frame_length_offset": 4,
     "command_offset": 12,
-    "save_character_offset": 14,
-    "native_save_character_field": "0x1560",
+    "save_character_offset": 27,
+    "native_save_character_field": "0xA24",
+    "first_body_field_native_offset": "0x1560",
+    "first_body_field_is_character": false,
     "minimum_fixed_prefix": "0x5433",
     "original_header_and_character_store_executed": true,
-    "variable_inventory_layout_validated": false
+    "dba_ack_character_and_flags_echo_executed": true,
+    "transition_save": {
+      "command": 42,
+      "body_offset": 35,
+      "character_offset": 48,
+      "minimum_fixed_prefix": "0x5448",
+      "native_send_entry": "0x7E1360"
+    },
+    "variable_inventory_layout_validated": false,
+    "correction_evidence": "save_lifetime_operator_receipt_20261129.json"
   },
   "cmd47_pending_qword_offsets": [
     "0x2b7b8",

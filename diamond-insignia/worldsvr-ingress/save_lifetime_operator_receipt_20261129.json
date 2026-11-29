@@ -1,0 +1,350 @@
+{
+  "status": "OPERATOR_SAVE_LIFETIME_TRACE_RECEIVED",
+  "reported_file": "Diamond-SaveLifetime-20261129-112630-e03b4b.txt",
+  "source_sha256": "68a02dcd4a15747947d707db5d0aa9fb849500f10dffbef476850833dc2dd070",
+  "debugger_detached": true,
+  "trace_complete": true,
+  "events": [
+    {
+      "event": "save_pack",
+      "frames": [
+        "0x8be440",
+        "0x7ddc0a",
+        "0x7de078",
+        "0xa49a37",
+        "0xa4a20a",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "user": "user_1",
+        "generation": 9,
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x6f4662",
+        "0x6ed55e",
+        "0x8bf152",
+        "0x7ddc0a",
+        "0x7de078",
+        "0xa49a37",
+        "0xa4a20a",
+        "0xb497ca",
+        "0xb2e4ad"
+      ],
+      "state": {
+        "data": "data_2",
+        "character": 0,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 0
+      }
+    },
+    {
+      "event": "uninitialize",
+      "frames": [
+        "0x7df520",
+        "0xa49a72",
+        "0xa4a20a",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "user": "user_1",
+        "generation": 9,
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          1,
+          1,
+          1
+        ],
+        "pending_status": [
+          1,
+          1,
+          1
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x7df6a3",
+        "0xa49a72",
+        "0xa4a20a",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          1,
+          1,
+          1
+        ],
+        "pending_status": [
+          1,
+          1,
+          1
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "transport_close",
+      "frames": [
+        "0xb3cd90",
+        "0xb433cc",
+        "0xb433a6",
+        "0xb2e768",
+        "0xb2eeff"
+      ],
+      "state": {
+        "user": "user_1",
+        "generation": 9,
+        "data": "data_1",
+        "character": 0,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "remove_link",
+      "frames": [
+        "0xb0b260",
+        "0x879580",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {}
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x8795c2",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "data": "data_1",
+        "character": 0,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x8790a5",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "data": "data_1",
+        "character": 0,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 69328
+      }
+    },
+    {
+      "event": "unlink",
+      "frames": [
+        "0xb0afd0",
+        "0xa500e0",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {}
+    },
+    {
+      "event": "transport_close",
+      "frames": [
+        "0xb3cd90",
+        "0xb433cc",
+        "0xb2b01a",
+        "0xb1686d",
+        "0x5200f9"
+      ],
+      "state": {
+        "user": "user_1",
+        "generation": 10,
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 123978
+      }
+    },
+    {
+      "event": "save_pack",
+      "frames": [
+        "0x8be440",
+        "0x7ddc0a",
+        "0x7de078",
+        "0x7deace",
+        "0x879580",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "user": "user_1",
+        "generation": 10,
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          0
+        ],
+        "native_field_1560": 123978
+      }
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x6f4662",
+        "0x6ed55e",
+        "0x8bf152",
+        "0x7ddc0a",
+        "0x7de078",
+        "0x7deace",
+        "0x879580",
+        "0xb497ca",
+        "0xb2e4ad"
+      ],
+      "state": {
+        "data": "data_3",
+        "character": 0,
+        "pending": [
+          0,
+          0,
+          0
+        ],
+        "pending_status": [
+          0,
+          0,
+          12392680
+        ],
+        "native_field_1560": 0
+      }
+    },
+    {
+      "event": "remove_link",
+      "frames": [
+        "0xb0b260",
+        "0x879580",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {}
+    },
+    {
+      "event": "data_reset",
+      "frames": [
+        "0xad6060",
+        "0x8795c2",
+        "0xb497ca",
+        "0xb2e4ad",
+        "0xb2eeff"
+      ],
+      "state": {
+        "data": "data_1",
+        "character": 16067,
+        "pending": [
+          1,
+          1,
+          1
+        ],
+        "pending_status": [
+          1,
+          1,
+          1
+        ],
+        "native_field_1560": 123978
+      }
+    }
+  ],
+  "pointer_addresses_normalized": true,
+  "old_save_character_field_label_corrected_to_native_field_1560": true,
+  "live_save_route_or_ack_event_observed": false,
+  "native_memory_lease_proven": false
+}

@@ -27,22 +27,38 @@ class NativeTraceTests(unittest.TestCase):
 #include <string.h>
 #include <unistd.h>
 static unsigned char user[512], data[0x2c000], frame[18], context[32];
+static unsigned char save_frame[0x5433], transition_frame[0x5448];
 __attribute__((noinline)) void transition(void* u, void* c) { __asm__ volatile(""); }
 __attribute__((noinline)) void unlink_session(void* u, void* c) { __asm__ volatile(""); }
 __attribute__((noinline)) void remove_link(void* u, void* c) { __asm__ volatile(""); }
+__attribute__((noinline)) void native_route(void* p, void* d) { __asm__ volatile(""); }
+__attribute__((noinline)) void native_transition(void* p, void* d) { __asm__ volatile(""); }
 int main(int argc, char **argv) {
     prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
     uint32_t generation=77, character=24055, flags=0x802;
+    uint32_t native_field_1560=69328;
     uint64_t data_pointer=(uintptr_t)data, user_pointer=(uintptr_t)user;
     uint64_t packet_pointer=(uintptr_t)frame, bytes=18;
     memcpy(user+0xe4,&generation,4); memcpy(user+0xe8,&data_pointer,8);
-    memcpy(data+0xa24,&character,4); memcpy(data+0x1560,&character,4);
+    memcpy(data+0xa24,&character,4); memcpy(data+0x1560,&native_field_1560,4);
     memcpy(context,&user_pointer,8); memcpy(context+8,&packet_pointer,8);
     memcpy(context+16,&bytes,8); memcpy(context+24,&generation,4);
     frame[8]=0xf0; frame[9]=7;
     memcpy(frame+10,&character,4); memcpy(frame+14,&flags,4);
+    uint32_t save_bytes=sizeof(save_frame), transition_bytes=sizeof(transition_frame);
+    save_frame[0]=transition_frame[0]=0xf3;
+    save_frame[1]=transition_frame[1]=0xc8;
+    save_frame[12]=46; transition_frame[12]=42;
+    memcpy(save_frame+4,&save_bytes,4); memcpy(transition_frame+4,&transition_bytes,4);
+    memcpy(save_frame+14,&native_field_1560,4);
+    memcpy(transition_frame+35,&native_field_1560,4);
+    memcpy(save_frame+14+13,&character,4); memcpy(transition_frame+35+13,&character,4);
+    memcpy(save_frame+14+0x15ec,&flags,4); memcpy(transition_frame+35+0x15ec,&flags,4);
     for (;;) {
-        if (argc == 1) { transition(user,context); unlink_session(user,context); remove_link(user,context); }
+        if (argc == 1) {
+            transition(user,context); unlink_session(user,context); remove_link(user,context);
+            native_route(save_frame,data); native_transition(transition_frame,data);
+        }
         usleep(10000);
     }
 }
@@ -69,7 +85,8 @@ int main(int argc, char **argv) {
         namespace["SAVE_SITES"] = tuple(
             (int(self.symbols[name],16),label) for name,label in
             (("transition","save"),("unlink_session","owner_ack"),
-             ("remove_link","transport_close")))
+             ("remove_link","transport_close"),("native_route","save_route"),
+             ("native_transition","transition_save_route")))
         return namespace
 
     def run_fixture(self, namespace, idle=False, expect_failure=False, save_lifetime=False):
@@ -109,10 +126,15 @@ int main(int argc, char **argv) {
         for row in rows:
             state = row["state"]
             self.assertEqual(state["character"],24055)
-            self.assertEqual(state["generation"],77)
-            self.assertEqual(state["save_character_field"],24055)
+            self.assertEqual(state["native_field_1560"],69328)
             self.assertEqual(state["pending"],[0,0,0])
             self.assertNotIn("snapshot_incomplete",state)
+            if row["event"] in ("save_route","transition_save_route"):
+                self.assertEqual(state["saved_character"],24055)
+                self.assertEqual(state["save_flags"],0x802)
+                self.assertEqual(state["packet_command"],46 if row["event"]=="save_route" else 42)
+            else:
+                self.assertEqual(state["generation"],77)
             if row["event"] == "owner_ack":
                 self.assertEqual(state["queued_generation"],77)
                 self.assertEqual(state["packet_command"],2032)

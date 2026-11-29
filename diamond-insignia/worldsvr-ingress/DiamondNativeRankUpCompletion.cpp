@@ -85,7 +85,7 @@ Result RankUpCompletion::OnNativeSaveRouted(const Identity& owner,
     if(NativeField<std::uint16_t>(raw,0)!=0xc8f3 ||
        NativeField<std::uint32_t>(raw,4)!=bytes ||
        NativeField<std::uint16_t>(raw,12)!=46 ||
-       NativeField<std::uint32_t>(raw,header)!=identity_.characterIdx)
+       NativeField<std::uint32_t>(raw,header+0x0d)!=identity_.characterIdx)
         return Recover();
     // 8BE6D8..8BE702 stores all three original WExp counters into the body.
     // A flags-only route notification cannot establish what will be saved.

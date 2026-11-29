@@ -398,7 +398,10 @@ native host must withhold a rejected save before forwarding to 7E14D0.
 The original header construction and saved-character store were executed in
 Unicorn against the pinned WorldSvr. The original header is 14 bytes with
 C8F3 magic, a DWORD byte count at offset 4 and command 46 at offset 12. The
-saved character index follows at offset 14. WExp counter offsets within the
+saved character index is at frame offset 27 (body +0x0D). The first
+body DWORD comes from native +0x1560 and is independent of character ID.
+This corrects the earlier offset-14 interpretation using the received
+29 November trace and independent WorldSvr/DBAgent instruction checks. WExp counter offsets within the
 body are 99, A1 and A9 in hexadecimal. The pack flags are at body offset 15EC.
 The native buffer check bounds the fixed prefix and original stack capacity.
 It does not validate every variable inventory record or establish native
