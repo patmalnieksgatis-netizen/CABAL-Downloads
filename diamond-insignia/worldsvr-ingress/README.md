@@ -1,17 +1,18 @@
-NativeSession mutation wiring is described in
-[NATIVE_SESSION_MUTATION_20261129.md](NATIVE_SESSION_MUTATION_20261129.md).
-The current host ABI is 0x20261134. Installation readiness remains false.
+## Native source candidate, 29 November 2026
 
-Native committed inventory/WExp mutation is described in
-[NATIVE_COMMITTED_MUTATION_20261129.md](NATIVE_COMMITTED_MUTATION_20261129.md).
-Its concrete session provider and save publication bindings remain incomplete.
+The current host ABI is 0x20261135. Installation readiness remains false.
+NativeSession now binds the inventory/WExp mutation and seven-byte reply paths.
+The registered-handler fixture exercises both paths through a save ACK with
+substituted SQL, ownership and native transport. The actual acquisition/lifetime
+provider and native save publication hooks remain incomplete.
 
-Current lifecycle implementation is described in
+The received live callback profile and reply implementation are documented in
+[NATIVE_REPLY_20261129.md](NATIVE_REPLY_20261129.md). Earlier source components
+are documented in [NATIVE_SESSION_MUTATION_20261129.md](NATIVE_SESSION_MUTATION_20261129.md),
+[NATIVE_COMMITTED_MUTATION_20261129.md](NATIVE_COMMITTED_MUTATION_20261129.md) and
 [DEFERRED_LIFECYCLE_20261129.md](DEFERRED_LIFECYCLE_20261129.md).
-Its build report records ABI 0x20261133 and installation_ready=false.
-A concrete native session provider and connected native save routes remain required.
 
-## Current 2026-11-23 source-patcher safety contract (ABI v3)
+## 2026-11-23 source-patcher safety contract (ABI v3)
 
 Both `Apply-DiamondV14BoundClone.py` and the older
 `Apply-DiamondBoundClone.py` now **only observe** a candidate `0x09F3`

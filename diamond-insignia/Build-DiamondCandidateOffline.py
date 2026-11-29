@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 UNITS = [
     'worldsvr-ingress/DiamondNativeRankUpCompletion.cpp',
     'worldsvr-ingress/DiamondNativeCommittedMutation.cpp',
+    'worldsvr-ingress/DiamondNativeReply.cpp',
     'native/grade2-ingress/DiamondWorld48TicketUnits.cpp',
     'native/world-session-bridge/deps/EventPassOwnerV282.cpp',
     'native/inventory-reconcile/DiamondInventoryReconcile.cpp',
@@ -81,13 +82,14 @@ def main():
         library.cabal_diamond_native_install_runtime.argtypes = [ctypes.c_void_p]*2
         library.cabal_diamond_native_lifecycle_queue.argtypes = [ctypes.c_void_p]*2
         assert library.cabal_diamond_native_lifecycle_queue(None,None) == 0
-        assert library.cabal_diamond_native_abi() == 0x20261134
+        assert library.cabal_diamond_native_abi() == 0x20261135
         assert library.cabal_diamond_native_register(None, None) == 0
         assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
                         'sha256': hashlib.sha256(module.read_bytes()).hexdigest()})
     barrier = [ROOT/'worldsvr-ingress/DiamondNativeRankUpCompletion.cpp',
                ROOT/'worldsvr-ingress/DiamondNativeCommittedMutation.cpp',
+               ROOT/'worldsvr-ingress/DiamondNativeReply.cpp',
                ROOT/'native/world-save-barrier/DiamondWorldSaveBarrier.cpp',
                ROOT/'native/grade2-ingress/Diamond0BDASaveReplyGate.cpp']
     for name in ('test_native_rankup_v20', 'test_native_rankup_completion'):
@@ -104,6 +106,12 @@ def main():
                ROOT/'worldsvr-ingress/test_native_committed_mutation.cpp',
                ROOT/'worldsvr-ingress/DiamondNativeCommittedMutation.cpp','-o',executable])
     run([executable])
+    for name,defines in [('clone',['-DDIAMOND_ENABLE_0BDA_CLONE_TRIAL']),('default',[])]:
+        executable=out/('test_native_reply-'+name)
+        run(flags+defines+[ROOT/'worldsvr-ingress/test_native_reply.cpp',
+                          ROOT/'worldsvr-ingress/DiamondNativeReply.cpp',
+                          ROOT/'worldsvr-ingress/DiamondNativeCommittedMutation.cpp','-o',executable])
+        run([executable])
     # The real ODBC implementation is linked, while the disabled host test
     # rejects the request before any connection to a database is attempted.
     executable = out/'test_real_server01_dispatch_chain'
@@ -111,10 +119,11 @@ def main():
                *sources, '-l:libodbc.so.2', '-o', executable])
     run([executable])
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
-              'host_abi': '0x20261134',
+              'host_abi': '0x20261135',
               'source_save_ack_ingress_linked': True,
               'source_native_committed_mutation_linked': True,
               'source_native_session_mutation_connected': True,
+              'source_native_session_reply_connected': True,
               'source_combined_startup_linked': True,
               'source_deferred_lifecycle_routes': ['USER143', 'OTHER1', 'OTHER2'],
               'installation_ready': False, 'native_session_provider_present': False,

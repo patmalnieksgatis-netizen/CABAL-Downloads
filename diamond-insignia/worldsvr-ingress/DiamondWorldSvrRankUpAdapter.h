@@ -2,6 +2,7 @@
 #include "DiamondNativeRankUpV20.h"
 #include "DiamondDeferredLifecycle.h"
 #include "DiamondNativeCommittedMutation.h"
+#include "DiamondNativeReply.h"
 #include <map>
 #include <mutex>
 
@@ -20,7 +21,29 @@ struct NativeMutationBinding {
 };
 class NativeSession : public NativePort {
 public:
-    explicit NativeSession(NativeMutationBinding mutation={}) noexcept:mutation_(mutation){}
+    explicit NativeSession(NativeMutationBinding mutation={},native_reply::Binding reply={}) noexcept
+        :mutation_(mutation),reply_(reply){}
+    NativeSession(const NativeSession&)=delete;
+    NativeSession& operator=(const NativeSession&)=delete;
+    bool ReplyAbiVerified() const noexcept override {
+        return native_reply::AbiMatches(reply_);
+    }
+    ReplyConnection ConnectionForReply(const Identity& owner) noexcept override {
+        if(!SameOwner(owner) || !HeldSessionMatches(owner))return ReplyConnection::Unknown;
+        return native_reply::Connection(reply_,mutation_.userData,mutation_.readableBytes,owner);
+    }
+    bool SendRankUpSuccess(const Identity& owner,
+            const std::array<std::uint8_t,7>& packet) noexcept override {
+        if(replyAttempted_) {
+            replyInDoubt_=true;
+            return false;
+        }
+        if(!SameOwner(owner) || !HeldSessionMatches(owner))return false;
+        replyAttempted_=true;
+        const bool accepted=native_reply::Send(
+            reply_,mutation_.userData,mutation_.readableBytes,owner,packet);
+        return accepted && !replyInDoubt_ && HeldSessionMatches(owner);
+    }
     bool ApplyCommitted(const real_gamedata::RankUpCommitRecord& record) noexcept override {
         const auto owner=Owner();
         if(mutationAttempted_) {
@@ -48,7 +71,14 @@ public:
     virtual void CancelBeforeCommit() noexcept=0;
     virtual bool ObserveSaveAck(NativeAckObservation&) noexcept=0;
 private:
+    bool SameOwner(const Identity& owner) const noexcept {
+        const auto current=Owner();
+        return owner.userNum==current.userNum && owner.characterIdx==current.characterIdx &&
+               owner.sessionGeneration==current.sessionGeneration && owner.intent==current.intent;
+    }
     NativeMutationBinding mutation_{};
+    native_reply::Binding reply_{};
+    bool replyAttempted_=false,replyInDoubt_=false;
     bool mutationAttempted_=false,mutationInDoubt_=false;
 };
 using AcquireSession = std::unique_ptr<NativeSession> (*)(

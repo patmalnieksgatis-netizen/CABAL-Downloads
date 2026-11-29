@@ -1,0 +1,50 @@
+{
+  "status": "PINNED_NATIVE_INSTRUCTIONS_PASS",
+  "world_sha256": "caec7772acd22fd8918cfac386845c644451781e48c51975eaefed334c6705c3",
+  "native_owner_and_reply": {
+    "vtable": "0x10135e8",
+    "operator_callback_prefixes_match": true,
+    "callbacks": [
+      {
+        "offset": "0x58",
+        "target": "0xb433b0"
+      },
+      {
+        "offset": "0x88",
+        "target": "0x411c90"
+      },
+      {
+        "offset": "0x128",
+        "target": "0xb3fce0"
+      },
+      {
+        "offset": "0x138",
+        "target": "0xb3fb40"
+      },
+      {
+        "offset": "0x150",
+        "target": "0xb3c570"
+      },
+      {
+        "offset": "0x168",
+        "target": "0xb30de0"
+      }
+    ],
+    "after_unlink_state": 0,
+    "unlink_preserves_generation_and_data_pointer": true,
+    "reuse_assigns_new_generation": true,
+    "original_sender": "0x75D4E0",
+    "unicast_entry": "0xB30DE0",
+    "queue_entry": "0xB3E460",
+    "encryption_mode": 1,
+    "accepted_result": 1,
+    "failure_result": 0,
+    "active_state_observed": 5,
+    "state4_rejected_by_sender": true,
+    "closed_socket_rejected_by_sender": true,
+    "queue_service_substituted": true,
+    "native_lifetime_hold_proven": false
+  },
+  "sql_executed": false,
+  "server_or_client_modified": false
+}

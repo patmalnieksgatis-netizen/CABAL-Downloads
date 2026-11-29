@@ -1,0 +1,49 @@
+{
+  "status": "OPERATOR_NATIVE_OWNER_PROFILE_RECEIVED",
+  "world_sha256": "caec7772acd22fd8918cfac386845c644451781e48c51975eaefed334c6705c3",
+  "reported_pid": 420,
+  "account": 1004,
+  "character": 16067,
+  "generation": 18,
+  "vtable": "0x10135e8",
+  "connection_state": 5,
+  "pointer_addresses_normalized": true,
+  "callbacks": [
+    {
+      "name": "handle_close",
+      "offset": "0x58",
+      "target": "0xb433b0",
+      "code": "55 48 89 e5 41 57 41 56 41 55 41 54 41 89 f5 53 49 89 fc 48 83 ec 28 e8 c4 99 ff ff 83 f8 ff 0f"
+    },
+    {
+      "name": "reactor",
+      "offset": "0x88",
+      "target": "0x411c90",
+      "code": "ff 25 92 2f c0 00 68 82 01 00 00 e9 c0 e7 ff ff ff 25 8a 2f c0 00 68 83 01 00 00 e9 b0 e7 ff ff"
+    },
+    {
+      "name": "destroy",
+      "offset": "0x128",
+      "target": "0xb3fce0",
+      "code": "48 83 bf a0 00 00 00 00 74 06 f3 c3 0f 1f 40 00 80 bf b4 00 00 00 00 74 f1 80 bf b5 00 00 00 00"
+    },
+    {
+      "name": "close_callback",
+      "offset": "0x138",
+      "target": "0xb3fb40",
+      "code": "55 48 8b 87 b8 00 00 00 48 89 e5 5d c3 0f 1f 00 55 48 89 e5 41 55 41 54 53 48 89 fb 48 83 ec 18"
+    },
+    {
+      "name": "after_owner_unlink",
+      "offset": "0x150",
+      "target": "0xb3c570",
+      "code": "48 8d 05 81 87 4d 00 55 48 89 e5 41 54 53 83 38 04 48 89 fb 7e 37 e8 d5 55 8d ff 41 89 c4 e8 0d"
+    }
+  ],
+  "reference_policy_imports_lazy_unresolved": true,
+  "game_memory_written": false,
+  "native_functions_called": false,
+  "sql_executed": false,
+  "process_paused": false,
+  "native_lifetime_hold_proven": false
+}

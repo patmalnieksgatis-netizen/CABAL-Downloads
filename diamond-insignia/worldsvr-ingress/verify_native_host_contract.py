@@ -212,6 +212,102 @@ def audit_native_consume_call(world):
                 native_consume_side_effects_proven=False)
 
 
+def audit_native_owner_reuse_and_reply(world):
+    """Execute observed owner-reset/reuse and the original reply dispatch."""
+    u=Uc(UC_ARCH_X86,UC_MODE_64)
+    for at,size in ((0xb3c000,0x1000),(0xb30000,0x1000),(0xb3e000,0x1000),
+                    (0x75d000,0x1000),(0x1013000,0x2000),(0x2388000,0x1000),
+                    (0x3a000000,0x10000)):
+        u.mem_map(at,size)
+    table=0x10135e8
+    u.mem_write(table,world.read(table,0x178))
+    callbacks=((0x58,0xb433b0),(0x88,0x411c90),(0x128,0xb3fce0),
+               (0x138,0xb3fb40),(0x150,0xb3c570),(0x168,0xb30de0))
+    for offset,target in callbacks:
+        assert struct.unpack('<Q',u.mem_read(table+offset,8))[0]==target
+    receipt=json.loads(Path(__file__).with_name(
+        "native_owner_operator_receipt_20261129.json").read_text())
+    assert receipt["world_sha256"]==WORLD_SHA and receipt["vtable"]==hex(table)
+    for callback in receipt["callbacks"]:
+        target=int(callback["target"],16)
+        offset=int(callback["offset"],16)
+        assert (offset,target) in callbacks
+        assert world.read(target,32)==bytes.fromhex(callback["code"])
+    user,frame,stack,end=0x3a001000,0x3a002000,0x3a00e000,0x3a00f000
+    u.mem_write(user,bytes([0xa5])*0x230)
+    u.mem_write(user+0xe4,struct.pack('<IQ',18,0x3a008000))
+    u.reg_write(UC_X86_REG_RBX,user)
+    u.mem_write(0xb3c5bd,world.read(0xb3c5bd,0xb3c5ff-0xb3c5bd))
+    u.emu_start(0xb3c5bd,0xb3c5ff,count=30)
+    assert struct.unpack('<I',u.mem_read(user+0x104,4))[0]==0
+    assert struct.unpack('<IQ',u.mem_read(user+0xe4,12))==(18,0x3a008000)
+    u.mem_write(0xb3c683,world.read(0xb3c683,0xb3c692-0xb3c683))
+    u.reg_write(UC_X86_REG_RBX,user)
+    u.reg_write(UC_X86_REG_RAX,19)
+    u.emu_start(0xb3c683,0xb3c692,count=10)
+    assert struct.unpack('<I',u.mem_read(user+0xe4,4))[0]==19
+    assert struct.unpack('<I',u.mem_read(0x23886f0,4))[0]==20
+
+    for at,size in ((0x75d4e0,0x11),(0xb30de0,0xf),
+                    (0xb3e460,0x900)):
+        u.mem_write(at,world.read(at,size))
+    u.mem_write(user,struct.pack('<Q',table))
+    packet=bytes.fromhex('e2b70700da0b01')
+    u.mem_write(frame,packet)
+    accepted=0
+    calls=[]
+    rejected=[]
+    def hooks(uc,at,size,opaque):
+        if at==0xb3e460:
+            assert uc.reg_read(UC_X86_REG_RDI)==user
+            assert uc.reg_read(UC_X86_REG_RSI)==frame
+            assert uc.reg_read(UC_X86_REG_RDX)==7
+            assert uc.reg_read(UC_X86_REG_RCX)==1
+            assert bytes(uc.mem_read(frame,7))==packet
+            calls.append(accepted)
+            sp=uc.reg_read(UC_X86_REG_RSP)
+            target=struct.unpack('<Q',uc.mem_read(sp,8))[0]
+            uc.reg_write(UC_X86_REG_RAX,accepted)
+            uc.reg_write(UC_X86_REG_RSP,sp+8)
+            uc.reg_write(UC_X86_REG_RIP,target)
+        elif at==0xb3e613:
+            rejected.append(True)
+            uc.emu_stop()
+    u.hook_add(UC_HOOK_CODE,hooks)
+    for accepted in (0,1):
+        u.mem_write(stack,struct.pack('<Q',end))
+        for register,value in ((UC_X86_REG_RDI,user),(UC_X86_REG_RSI,frame),
+                               (UC_X86_REG_RDX,7),(UC_X86_REG_RSP,stack)):
+            u.reg_write(register,value)
+        u.emu_start(0x75d4e0,end,count=20)
+        assert u.reg_read(UC_X86_REG_RAX)==accepted
+    # Execute each actual Boolean result instruction up to the shared epilogue.
+    for start,expected in ((0xb3e61b,0),(0xb3e6f8,1)):
+        u.reg_write(UC_X86_REG_RAX,0x1234)
+        u.emu_start(start,0xb3e61d,count=5)
+        assert u.reg_read(UC_X86_REG_RAX)==expected
+    for state in (4,5):
+        before=len(rejected)
+        u.mem_write(user+0x104,struct.pack('<I',state))
+        u.reg_write(UC_X86_REG_RBX,user)
+        u.emu_start(0xb3e4d2,0xb3e4df,count=20)
+        assert (len(rejected)>before)==(state==4)
+    before=len(rejected)
+    u.mem_write(user+0xb0,struct.pack('<i',-1))
+    u.reg_write(UC_X86_REG_RBX,user)
+    u.emu_start(0xb3e4a9,0xb3e4b8,count=40)
+    assert len(rejected)==before+1
+    return dict(vtable=hex(table),operator_callback_prefixes_match=True,callbacks=[dict(offset=hex(a),target=hex(b))
+                for a,b in callbacks],after_unlink_state=0,
+                unlink_preserves_generation_and_data_pointer=True,
+                reuse_assigns_new_generation=True,original_sender='0x75D4E0',
+                unicast_entry='0xB30DE0',queue_entry='0xB3E460',
+                encryption_mode=1,accepted_result=1,failure_result=0,
+                active_state_observed=5,state4_rejected_by_sender=True,
+                closed_socket_rejected_by_sender=True,
+                queue_service_substituted=True,native_lifetime_hold_proven=False)
+
+
 def audit_material_debit_and_saved_slot(world):
     """Execute native B0 debit and row serialization with supplied metadata."""
     u=Uc(UC_ARCH_X86,UC_MODE_64)
@@ -523,6 +619,7 @@ def audit(world_path, dba_path):
             'lifecycle_registration':audit_lifecycle_registration(world),
             'native_material_debit':audit_material_debit_and_saved_slot(world),
             'native_consume_call':audit_native_consume_call(world),
+            'native_owner_and_reply':audit_native_owner_reuse_and_reply(world),
             'native_save_header':audit_native_save_header(world,dba),
             'cmd47_pending_qword_offsets':[hex(x) for x in pending_offsets],
             'cmd47_status_dword_offsets':[hex(x) for x in status_offsets],

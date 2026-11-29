@@ -8,6 +8,7 @@
 #include <thread>
 #include <chrono>
 #include <iostream>
+#include <sys/mman.h>
 using namespace diamond_v19;
 namespace gu=diamond_v291::gradeup0bda;
 namespace rg=diamond_v291::real_gamedata;
@@ -37,6 +38,9 @@ static int OriginalUninitialize(void*,ContextPrefix*) {
     return 73;
 }
 static completion::NativeMutationBinding nativeBinding{};
+static diamond_v291::native_reply::Binding replyBinding{};
+static std::array<unsigned char,0x230> boundUser{};
+static bool exerciseNativeReply=false;
 static bool exerciseNativeMutation=false,partialConsume=false,reenterConsume=false;
 static unsigned actualConsumes=0,nativeReplies=0;
 static std::vector<unsigned char> nativeMemory;
@@ -51,10 +55,24 @@ static void ConsumeBoundItems(void* data,int reason,std::uint32_t item,std::uint
     if(reenterConsume)assert(!activeSession->ApplyCommitted(nativeRecord));
     Write<std::uint64_t>(data,0x6508+48*3+24,partialConsume?949:899);
 }
+static bool SendBoundReply(void* context,const void* packet,std::size_t size) {
+    assert(context==boundUser.data() && size==7);
+    const std::array<unsigned char,7> expected{0xe2,0xb7,7,0,0xda,0x0b,1};
+    assert(std::memcmp(packet,expected.data(),size)==0);
+    ++nativeReplies;
+    return true;
+}
 static void PrepareNativeRecord() {
     nativeMemory.assign(0x6508+48*522,0);
     auto* data=nativeMemory.data();
     Write<std::uint32_t>(data,0xa24,24055);
+    Write<std::uint32_t>(data,0x890,5005);
+    boundUser.fill(0);
+    Write<std::uintptr_t>(boundUser.data(),0,0x10135e8);
+    Write<std::uint32_t>(boundUser.data(),0xe4,77);
+    Write<void*>(boundUser.data(),0xe8,data);
+    Write<std::int32_t>(boundUser.data(),0xb0,42);
+    Write<std::uint32_t>(boundUser.data(),0x104,5);
     Write<std::int64_t>(data,0x16e0,35000);
     Write<std::int64_t>(data,0x16e8,90000);
     Write<std::int64_t>(data,0x16f0,7);
@@ -80,7 +98,7 @@ static void PrepareNativeRecord() {
 }
 struct Port final:completion::NativeSession {
     const void* nativeUser=nullptr;
-    explicit Port(const void* user=nullptr):NativeSession(nativeBinding),nativeUser(user){}
+    explicit Port(const void* user=nullptr):NativeSession(nativeBinding,replyBinding),nativeUser(user){}
     ~Port(){++nativeDestroyed;}
     completion::Identity Owner() const noexcept override {return {5005,24055,77,998877};}
     bool Populate(rg::RealServer01OdbcContext& transaction,rg::Real0BDAHost&) noexcept override {
@@ -107,9 +125,16 @@ struct Port final:completion::NativeSession {
         if(duringPublish)duringPublish();
         return true;
     }
-    completion::ReplyConnection ConnectionForReply(const completion::Identity&) noexcept override{return completion::ReplyConnection::Open;}
-    bool ReplyAbiVerified() const noexcept override{return true;}
-    bool SendRankUpSuccess(const completion::Identity&,const std::array<std::uint8_t,7>&) noexcept override{++nativeReplies;return true;}
+    completion::ReplyConnection ConnectionForReply(const completion::Identity& id) noexcept override {
+        return exerciseNativeReply ? NativeSession::ConnectionForReply(id) : completion::ReplyConnection::Open;
+    }
+    bool ReplyAbiVerified() const noexcept override {
+        return exerciseNativeReply ? NativeSession::ReplyAbiVerified() : true;
+    }
+    bool SendRankUpSuccess(const completion::Identity& id,const std::array<std::uint8_t,7>& packet) noexcept override {
+        if(exerciseNativeReply)return NativeSession::SendRankUpSuccess(id,packet);
+        ++nativeReplies;return true;
+    }
     void ReleaseAfterReconciliation(const completion::Identity&) noexcept override{++nativeReleases;}
 };
 static Port port;
@@ -333,6 +358,17 @@ int main(){
 
     // Exercise the inherited NativeSession implementation through registered
     // 0BDA, rather than replacing ApplyCommitted with a success boolean.
+    void* replyTableMap=mmap(reinterpret_cast<void*>(0x1013000),4096,
+        PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+    assert(replyTableMap==reinterpret_cast<void*>(0x1013000));
+    for(const auto& value:std::array<std::array<std::uintptr_t,2>,6>{{
+            {0x58,0xb433b0},{0x88,0x411c90},{0x128,0xb3fce0},
+            {0x138,0xb3fb40},{0x150,0xb3c570},{0x168,0xb30de0}}})
+        Write<std::uintptr_t>(reinterpret_cast<void*>(0x10135e8),value[0],value[1]);
+    const auto savedUser=c.user;
+    c.user=boundUser.data();cleanupContext.prefix.user=c.user;queued.prefix.user=c.user;
+    replyBinding={boundUser.data(),boundUser.size(),SendBoundReply};
+    exerciseNativeReply=true;
     exerciseNativeMutation=true;PrepareNativeRecord();reset();
     duringPublish=[]() noexcept {
         std::vector<unsigned char> packet(0x5433);
@@ -369,11 +405,13 @@ int main(){
         assert(entry(nullptr,&c)==0 && bridgeCalls==oldBridge && actualConsumes==oldConsumes+1);
         partialConsume=false;reenterConsume=false;
     }
-    exerciseNativeMutation=false;nativeBinding={};
+    exerciseNativeMutation=false;nativeBinding={};exerciseNativeReply=false;replyBinding={};
+    c.user=savedUser;cleanupContext.prefix.user=c.user;queued.prefix.user=c.user;
+    assert(munmap(replyTableMap,4096)==0);
     duringPublish=[]() noexcept {
         assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==completion::Result::SaveObserved);
     };
-    std::cout<<"REGISTERED_DIAMOND_TO_BOUND_NATIVE_MUTATION_AND_SAVE_ACK=PASS\n";
+    std::cout<<"REGISTERED_DIAMOND_TO_BOUND_MUTATION_REPLY_AND_SAVE_ACK=PASS\n";
     // Acquisition itself can invoke native lifecycle code before it returns.
     reset();nativeUninitUser=&cleanupContext;
     duringAcquire=[]() noexcept {
