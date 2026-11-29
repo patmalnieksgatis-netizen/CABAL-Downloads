@@ -29,6 +29,7 @@ Result RankUpCompletion::Recover() noexcept {
     return Result::RecoveryRequired; // deliberately no fence release
 }
 void RankUpCompletion::MarkInDoubt() noexcept {
+    disconnectedRecoveryEligible_=false;
     if(state_!=State::Completed)state_=State::RecoveryRequired;
 }
 void RankUpCompletion::MarkInDoubt(
@@ -150,6 +151,17 @@ Result RankUpCompletion::OnSaveAck(const Identity& owner,const void* packet,
     saved.tickets=op.newTickets;saved.masteryId=op.masteryId;
     saved.masteryLevel=op.newMasteryLevel;
     if(barrier_.Reconcile(saved)!=Verdict::Ok)return Recover();
+    const auto connection=port_.ConnectionForReply(identity_);
+    if(!port_.HeldSessionMatches(identity_) || state_!=State::WaitingForAck)return Recover();
+    if(connection==ReplyConnection::Closed) {
+        state_=State::Completed;
+        port_.ReleaseAfterReconciliation(identity_);
+        return Result::Completed;
+    }
+    if(connection==ReplyConnection::Unknown) {
+        disconnectedRecoveryEligible_=true;
+        return Recover();
+    }
     const auto reply=gradeup0bda::StageCandidateSuccess(
         barrier_,true,port_.ReplyAbiVerified());
     if(state_!=State::WaitingForAck)return Recover();
@@ -163,8 +175,28 @@ Result RankUpCompletion::OnSaveAck(const Identity& owner,const void* packet,
     // be retried and cause the client to debit its local selection twice.
     if(replyAttempted_)return Recover();
     replyAttempted_=true;
-    if(!port_.SendRankUpSuccess(identity_,reply.bytes) || state_!=State::WaitingForAck)
+    const bool sent=port_.SendRankUpSuccess(identity_,reply.bytes);
+    if(state_!=State::WaitingForAck)return Recover();
+    if(!sent) {
+        disconnectedRecoveryEligible_=true;
         return Recover();
+    }
+    state_=State::Completed;
+    port_.ReleaseAfterReconciliation(identity_);
+    return Result::Completed;
+}
+Result RankUpCompletion::FinishDisconnectedTeardown() noexcept {
+    if(state_==State::Completed)return Result::Completed;
+    if(checkingDisconnect_ || !disconnectedRecoveryEligible_ || state_!=State::RecoveryRequired)
+        return Result::WrongPhase;
+    checkingDisconnect_=true;
+    const bool verified=port_.HeldSessionMatches(identity_) &&
+        port_.ConnectionForReply(identity_)==ReplyConnection::Closed &&
+        real_gamedata::VerifySavedRankUpServer01(connectionString_,*committed_) &&
+        port_.HeldSessionMatches(identity_);
+    checkingDisconnect_=false;
+    if(!verified || !disconnectedRecoveryEligible_)
+        return Result::RecoveryRequired;
     state_=State::Completed;
     port_.ReleaseAfterReconciliation(identity_);
     return Result::Completed;

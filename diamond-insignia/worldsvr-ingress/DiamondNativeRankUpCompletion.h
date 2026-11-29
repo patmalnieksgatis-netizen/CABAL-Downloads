@@ -22,6 +22,7 @@ struct SaveReservation {
 // hooks queue ACKs to it by Identity, including competing saves for the
 // same session. Never retain an unleased raw user pointer or discard a
 // competing ACK just because its flags or request ID differ.
+enum class ReplyConnection { Open, Closed, Unknown };
 class NativePort {
 public:
     virtual ~NativePort()=default;
@@ -35,6 +36,7 @@ public:
     virtual bool ReserveSave(SaveReservation&) noexcept=0;
     virtual bool PublishSave(const SaveReservation&) noexcept=0;
     virtual bool ReplyAbiVerified() const noexcept=0;
+    virtual ReplyConnection ConnectionForReply(const Identity&) noexcept=0;
     virtual bool SendRankUpSuccess(const Identity&,
         const std::array<std::uint8_t,7>&) noexcept=0;
     virtual void ReleaseAfterReconciliation(const Identity&) noexcept=0;
@@ -84,6 +86,7 @@ public:
     Result OnItcSaveAck(const Identity&,const void* packet,std::size_t bytes,
                         std::uint64_t receiveEpoch,
                         std::uint32_t outstandingAtAck) noexcept;
+    Result FinishDisconnectedTeardown() noexcept;
     void MarkInDoubt() noexcept;
     void MarkInDoubt(std::unique_ptr<real_gamedata::RankUpCommitRecord>,
                      std::string connectionString) noexcept;
@@ -103,5 +106,7 @@ private:
     SaveReservation reservation_{};
     bool routeObserved_=false;
     bool replyAttempted_=false;
+    bool disconnectedRecoveryEligible_=false;
+    bool checkingDisconnect_=false;
 };
 } // namespace diamond_v291::completion

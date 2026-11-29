@@ -60,6 +60,7 @@ struct Port final:completion::NativeSession {
         if(duringPublish)duringPublish();
         return true;
     }
+    completion::ReplyConnection ConnectionForReply(const completion::Identity&) noexcept override{return completion::ReplyConnection::Open;}
     bool ReplyAbiVerified() const noexcept override{return true;}
     bool SendRankUpSuccess(const completion::Identity&,const std::array<std::uint8_t,7>&) noexcept override{return true;}
     void ReleaseAfterReconciliation(const completion::Identity&) noexcept override{++nativeReleases;}

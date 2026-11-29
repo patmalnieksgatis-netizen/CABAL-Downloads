@@ -33,6 +33,8 @@ struct Port final:c::NativePort {
     bool PublishSave(const c::SaveReservation& r) noexcept override {
         assert(held && r.epoch==100);Event(3);return publish;
     }
+    c::ReplyConnection connection=c::ReplyConnection::Open;
+    c::ReplyConnection ConnectionForReply(const c::Identity&) noexcept override{return connection;}
     bool ReplyAbiVerified() const noexcept override{return abi;}
     bool SendRankUpSuccess(const c::Identity&,const std::array<std::uint8_t,7>& b) noexcept override {
         assert(held && reads>0);
@@ -40,7 +42,7 @@ struct Port final:c::NativePort {
         Event(5);++sends;return send;
     }
     void ReleaseAfterReconciliation(const c::Identity&) noexcept override {
-        assert(held && sends==1);events.push_back(6);++releases;held=false;
+        assert(held && (sends==1 || connection==c::ReplyConnection::Closed));events.push_back(6);++releases;held=false;
     }
 };
 static Port* currentPort=nullptr;
@@ -153,6 +155,28 @@ int main(){
         assert(result==c::Result::RecoveryRequired && x.HasRetainedEvidence());
         assert(events.size()==static_cast<std::size_t>(step) && events.back()==step);
         assert(p.releases==0 && p.sends==(step==5?1u:0u));
+    }
+    for(auto connection:{c::ReplyConnection::Closed,c::ReplyConnection::Unknown,c::ReplyConnection::Open}) {
+        events.clear();reads=0;
+        Port p;currentPort=&p;c::RankUpCompletion x(p,identity());
+        p.connection=connection;p.send=false;
+        assert(x.AcceptCommitted(record(),"fixture-no-connection")==c::Result::WaitingForAck);
+        assert(x.FinishDisconnectedTeardown()==c::Result::WrongPhase && p.held);
+        assert(x.OnSaveRouted(identity(),0x802,100,0)==c::Result::SaveObserved);
+        const auto result=x.OnSaveAck(identity(),packet.data(),18,101,1);
+        if(connection==c::ReplyConnection::Closed) {
+            assert(result==c::Result::Completed && reads==1 && p.sends==0);
+        } else {
+            assert(result==c::Result::RecoveryRequired && p.held);
+            assert(x.FinishDisconnectedTeardown()==c::Result::RecoveryRequired);
+            p.connection=c::ReplyConnection::Closed;
+            readback=false;
+            assert(x.FinishDisconnectedTeardown()==c::Result::RecoveryRequired && p.held);
+            readback=true;
+            assert(x.FinishDisconnectedTeardown()==c::Result::Completed && reads==3);
+        }
+        assert(x.FinishDisconnectedTeardown()==c::Result::Completed);
+        assert(p.sends==(connection==c::ReplyConnection::Open?1u:0u) && p.releases==1);
     }
     for(unsigned invalid=0;invalid<10;++invalid) {
         events.clear();reads=0;

@@ -68,7 +68,7 @@ def main():
         library.cabal_diamond_native_abi.restype = ctypes.c_uint
         library.cabal_diamond_native_register.argtypes = [ctypes.c_void_p]*2
         library.cabal_diamond_native_install_runtime.argtypes = [ctypes.c_void_p]*2
-        assert library.cabal_diamond_native_abi() == 0x20261131
+        assert library.cabal_diamond_native_abi() == 0x20261132
         assert library.cabal_diamond_native_register(None, None) == 0
         assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
@@ -87,7 +87,7 @@ def main():
                *sources, '-l:libodbc.so.2', '-o', executable])
     run([executable])
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
-              'host_abi': '0x20261131',
+              'host_abi': '0x20261132',
               'source_save_ack_ingress_linked': True,
               'source_combined_startup_linked': True,
               'installation_ready': False, 'native_session_provider_present': False,
