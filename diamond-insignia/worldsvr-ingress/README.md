@@ -1,3 +1,8 @@
+Current lifecycle implementation is described in
+[DEFERRED_LIFECYCLE_20261129.md](DEFERRED_LIFECYCLE_20261129.md).
+Its build report records ABI 0x20261133 and installation_ready=false.
+A concrete native session provider and connected native save routes remain required.
+
 ## Current 2026-11-23 source-patcher safety contract (ABI v3)
 
 Both `Apply-DiamondV14BoundClone.py` and the older

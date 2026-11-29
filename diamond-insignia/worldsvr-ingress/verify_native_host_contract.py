@@ -67,6 +67,9 @@ def audit_ack_queue(world):
             assert uc.reg_read(UC_X86_REG_RDI)==layer
             queued=uc.reg_read(UC_X86_REG_RSI)
             user,packet,n=struct.unpack('<QQQ',uc.mem_read(queued,24))
+            opaque_context=bytes(uc.mem_read(queued,64))
+            assert opaque_context[60]==1
+            assert uc.reg_read(UC_X86_REG_RDX)==0
             generation=struct.unpack('<I',uc.mem_read(queued+24,4))[0]
             assert (user,packet,n)==(ctx,copied,18)
             frames.append((bytes(uc.mem_read(packet,n)),generation))
@@ -92,7 +95,25 @@ def audit_ack_queue(world):
                 assert len(frames)==before
             cases.append(dict(generation=generation,allocation_ok=allocation_ok,
                               queued=len(frames)>before))
-    return dict(ipc_command=47,itc_command=2032,bytes=18,cases=cases,
+    # Execute the real queue's copy call and verify all opaque routing bytes.
+    u.mem_map(0x411000,0x1000)
+    u.mem_write(0xb2d3e9,world.read(0xb2d3e9,0x10))
+    context_bytes=bytes(range(64))
+    u.mem_write(source,context_bytes)
+    def copy_context(uc,at,size,opaque):
+        if at==0x411720:
+            assert uc.reg_read(UC_X86_REG_RDI)==copied
+            assert uc.reg_read(UC_X86_REG_RSI)==source
+            assert uc.reg_read(UC_X86_REG_RDX)==64
+            uc.mem_write(copied,bytes(uc.mem_read(source,64)))
+            ret()
+    u.hook_add(UC_HOOK_CODE,copy_context)
+    u.reg_write(UC_X86_REG_RBX,source)
+    u.reg_write(UC_X86_REG_R14,copied)
+    u.reg_write(UC_X86_REG_RSP,stack-0x200)
+    u.emu_start(0xb2d3e9,0xb2d3f9,count=10)
+    assert bytes(u.mem_read(copied,64))==context_bytes
+    return dict(context_bytes=64,opaque_routing_preserved=True,ipc_command=47,itc_command=2032,bytes=18,cases=cases,
                 original_packet_preserved=True,queue_service_substituted=True,
                 session_lifetime_proven=False)
 
@@ -126,6 +147,29 @@ def audit_uninitialize_boundary(world):
                 character_identity_cleared=True,
                 original_registration_and_reset_prefix_executed=True,
                 full_native_cleanup_executed=False,lifetime_hold_proven=False)
+
+
+def audit_lifecycle_registration(world):
+    u=Uc(UC_ARCH_X86,UC_MODE_64)
+    for at,n in ((0x8ee000,0x1000),(0x2357000,0x1000),(0x38000000,0x10000)):
+        u.mem_map(at,n)
+    arena=0x38000000
+    cases=[]
+    for opcode,start,end,handler in ((1,0x8eee0b,0x8eee43,0x879060),
+                                   (2,0x8eee51,0x8eee89,0x879520)):
+        procedure=arena+opcode*0x100
+        vector=arena+opcode*0x100+0x40
+        slot=0x2357bc0+opcode*8
+        u.mem_write(slot,struct.pack('<Q',procedure))
+        u.mem_write(procedure,struct.pack('<QQQ',vector,vector,vector+8))
+        u.mem_write(start,world.read(start,end-start))
+        u.reg_write(UC_X86_REG_RBP,arena+0xf000)
+        u.reg_write(UC_X86_REG_RSP,arena+0xf000)
+        u.emu_start(start,end,count=20)
+        assert struct.unpack('<Q',u.mem_read(vector,8))[0]==handler
+        assert u.mem_read(procedure+0x20,1)==b'\x01'
+        cases.append(dict(other_opcode=opcode,handler=hex(handler),locking=1))
+    return dict(original_registration_executed=True,routes=cases)
 
 
 def audit_material_debit_and_saved_slot(world):
@@ -436,6 +480,7 @@ def audit(world_path, dba_path):
             'cmd47_ack_cases':ack_cases,
             'owner_queue_conversion':audit_ack_queue(world),
             'uninitialize_boundary':audit_uninitialize_boundary(world),
+            'lifecycle_registration':audit_lifecycle_registration(world),
             'native_material_debit':audit_material_debit_and_saved_slot(world),
             'native_save_header':audit_native_save_header(world,dba),
             'cmd47_pending_qword_offsets':[hex(x) for x in pending_offsets],

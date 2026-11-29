@@ -6,11 +6,7 @@ namespace diamond_v291::save_ack {
 // its DWORD connection generation after the 24-byte context prefix.
 inline constexpr std::size_t kSaveAck=2032;
 inline constexpr std::uintptr_t kNativeSaveAck=0x7ded30;
-struct QueuedContext {
-    diamond_v19::ContextPrefix prefix;
-    std::uint32_t generation;
-};
-static_assert(offsetof(QueuedContext,generation)==0x18);
+using QueuedContext=completion::NativeQueuedContext;
 inline completion::WorldSvrRankUpAdapter* adapter=nullptr;
 inline diamond_v19::Handler original=nullptr;
 

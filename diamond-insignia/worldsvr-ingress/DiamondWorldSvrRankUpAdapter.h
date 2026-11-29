@@ -1,39 +1,28 @@
 #pragma once
 #include "DiamondNativeRankUpV20.h"
+#include "DiamondDeferredLifecycle.h"
 #include <map>
 #include <mutex>
 
 namespace diamond_v291::completion {
-
 struct NativeAckObservation {
     std::uint64_t receiveEpoch=0;
     std::uint32_t outstandingAtAck=0;
 };
 
-// Implementations own an actual native lifetime/save lease. Acquisition must
-// try rather than wait for a pending operation on the same account. Destruction
-// must not release uncertain saves. The adapter has process lifetime.
+// The provider owns the actual native lifetime/save lease. Transport closure
+// can coexist with a held character lease until deferred teardown is replayed.
 class NativeSession : public NativePort {
 public:
-    // Stable for the lifetime of this lease.
     virtual Identity Owner() const noexcept=0;
-    // Load trusted state only. This method must not perform a commit.
     virtual bool Populate(real_gamedata::RealServer01OdbcContext&,
                           real_gamedata::Real0BDAHost&) noexcept=0;
     virtual void CancelBeforeCommit() noexcept=0;
-    // Capture the native save ordering before its original handler clears
-    // pending state. The provider must observe every competing native save.
     virtual bool ObserveSaveAck(NativeAckObservation&) noexcept=0;
 };
 using AcquireSession = std::unique_ptr<NativeSession> (*)(
     void*,void*,const diamond_v19::ContextPrefix&) noexcept;
 
-// Begin/finish and event ownership for the registered handler. Native events
-// use the per-operation event mutex. The registry mutex permits
-// different account executors to access different entries concurrently. It is
-// never held during native calls or SQL. The event mutex also gates this
-// addon's uninitialize wrapper, while other native cleanup paths still need
-// their verified lifetime/save provider.
 class WorldSvrRankUpAdapter final {
     struct Pending {
         std::unique_ptr<NativeSession> session;
@@ -41,21 +30,26 @@ class WorldSvrRankUpAdapter final {
         Identity owner{};
         const void* nativeUser=nullptr;
         RankUpCompletion* activeCompletion=nullptr;
-        bool interrupted=false;
+        bool interrupted=false,finished=false,captureFailed=false;
+        std::vector<DeferredLifecycle> deferred;
         std::recursive_mutex eventMutex;
         std::unique_lock<std::recursive_mutex> requestLock;
     };
+    struct CleanupScope {
+        unsigned& depth;
+        explicit CleanupScope(unsigned& value) noexcept:depth(value){++depth;}
+        ~CleanupScope(){--depth;}
+    };
 public:
     WorldSvrRankUpAdapter(AcquireSession acquire,void* context,
-                         diamond_v20::Binding verifiedHost={}) noexcept
-        :acquire_(acquire),context_(context),binding_(verifiedHost) {
-        binding_.context=this;
-        binding_.begin=Begin;
-        binding_.finish=Finish;
+                         diamond_v20::Binding verifiedHost={},LifecycleQueue queue={}) noexcept
+        :acquire_(acquire),context_(context),binding_(verifiedHost),queue_(queue) {
+        binding_.context=this;binding_.begin=Begin;binding_.finish=Finish;
     }
     WorldSvrRankUpAdapter(const WorldSvrRankUpAdapter&)=delete;
     WorldSvrRankUpAdapter& operator=(const WorldSvrRankUpAdapter&)=delete;
     const diamond_v20::Binding& Binding() const noexcept {return binding_;}
+    bool LifecycleQueueReady() const noexcept {return queue_.enqueue!=nullptr;}
 
     Result SaveRouted(const Identity& owner,std::uint32_t flags,
                      std::uint64_t epoch,std::uint32_t outstanding) noexcept {
@@ -64,40 +58,36 @@ public:
         std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
         auto* completion=entry->activeCompletion;
         if(!completion || completion->GetState()==State::Prepared) {
-            InterruptEntry(*entry);
-            return Result::RecoveryRequired;
+            InterruptEntry(*entry);return Result::RecoveryRequired;
         }
         return completion->OnSaveRouted(owner,flags,epoch,outstanding);
     }
-    Result NativeSaveRouted(const Identity& owner,const void* packet,
-                           std::size_t bytes,std::uint64_t epoch,
-                           std::uint32_t outstanding) noexcept {
+    Result NativeSaveRouted(const Identity& owner,const void* packet,std::size_t bytes,
+                           std::uint64_t epoch,std::uint32_t outstanding) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return Result::IgnoredEvent;
         std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
         auto* completion=entry->activeCompletion;
         if(!completion || completion->GetState()==State::Prepared) {
-            InterruptEntry(*entry);
-            return Result::RecoveryRequired;
+            InterruptEntry(*entry);return Result::RecoveryRequired;
         }
         return completion->OnNativeSaveRouted(owner,packet,bytes,epoch,outstanding);
     }
     Result ItcSaveAck(const Identity& owner,const void* packet,std::size_t bytes,
-                      std::uint64_t epoch,std::uint32_t outstanding) noexcept {
+                     std::uint64_t epoch,std::uint32_t outstanding) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return Result::IgnoredEvent;
         std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
         if(!entry->completion) {
-            InterruptEntry(*entry);
-            return Result::RecoveryRequired;
+            InterruptEntry(*entry);return Result::RecoveryRequired;
         }
-        const auto result=entry->completion->OnItcSaveAck(
-            owner,packet,bytes,epoch,outstanding);
-        if(result==Result::Completed)Remove(owner.userNum,entry);
+        const auto result=entry->completion->OnItcSaveAck(owner,packet,bytes,epoch,outstanding);
+        if(result==Result::Completed) {
+            entry->finished=true;
+            DrainAndRemove(entry);
+        }
         return result;
     }
-    // Native ITC2032 delivery. Keep the operation and session alive while the
-    // original handler runs, then reconcile under the same operation lock.
     int DispatchNativeSaveAck(void* layer,diamond_v19::ContextPrefix* context,
                               std::uint32_t generation,
                               diamond_v19::Handler original) noexcept {
@@ -107,13 +97,16 @@ public:
         auto entry=FindNative(context->user,generation);
         if(!entry)return original(layer,context);
         std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
-        // The queued frame belongs to the dispatcher until this call returns.
-        // Retain its bytes across the original handler as well as its identity.
         std::array<unsigned char,18> packet{};
         std::memcpy(packet.data(),context->frame,packet.size());
         if(packet[8]!=0xf0 || packet[9]!=7 ||
            diamond_v19::Read<std::uint32_t>(packet.data(),10)!=entry->owner.characterIdx)
             return original(layer,context);
+        if(entry->finished) {
+            const int result=original(layer,context);
+            DrainAndRemove(entry);
+            return result;
+        }
         NativeAckObservation observation{};
         const bool captured=entry->session->HeldSessionMatches(entry->owner) &&
                             entry->session->ObserveSaveAck(observation);
@@ -124,161 +117,212 @@ public:
             const auto completed=entry->completion->OnItcSaveAck(
                 entry->owner,packet.data(),packet.size(),observation.receiveEpoch,
                 observation.outstandingAtAck);
-            if(completed==Result::Completed)Remove(entry->owner.userNum,entry);
+            if(completed==Result::Completed) {
+                entry->finished=true;
+                DrainAndRemove(entry);
+            }
         }
         return result;
     }
-    // Invoked for either disconnection or timeout of this operation. A new
-    // session cannot release or take over the retained record and native lease.
     void Interrupt(const Identity& owner) noexcept {
         auto entry=Find(owner.userNum);
         if(!entry)return;
         std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
-        const auto held=entry->owner;
-        if(held.characterIdx!=owner.characterIdx ||
-           held.sessionGeneration!=owner.sessionGeneration)return;
-        InterruptEntry(*entry);
+        if(entry->owner.characterIdx==owner.characterIdx &&
+           entry->owner.sessionGeneration==owner.sessionGeneration)InterruptEntry(*entry);
     }
-    // The native uninitialize map can run without the dispatcher mutex.
-    // Wait for an active Diamond request before allowing native cleanup.
-    // Only compare recorded addresses, without dereferencing recycled data.
-    void BeforeNativeUninitialize(const void* user) noexcept {
-        if(!user)return;
-        std::uint32_t last=0;
-        bool first=true;
-        for(;;) {
-            std::shared_ptr<Pending> entry;
-            {
-                std::lock_guard<std::mutex> registry(registryMutex_);
-                auto it=first?pending_.begin():pending_.upper_bound(last);
-                for(;it!=pending_.end();++it)
-                    if(it->second->nativeUser==user)break;
-                if(it==pending_.end())return;
-                last=it->first;
-                first=false;
-                entry=it->second;
+
+    // Registered lifecycle handlers return dispatcher success while the owned
+    // frame is deferred. The native queue later invokes the original handler
+    // with its normal generation checks and dispatcher locking policy.
+    int DispatchNativeLifecycle(void* layer,diamond_v19::ContextPrefix* context,
+                                LifecycleRoute route,diamond_v19::Handler original) noexcept {
+        if(!original)return 0;
+        std::unique_lock<std::recursive_mutex> boundary(lifecycleMutex_);
+        if(!context || !context->user)return RunCleanup(layer,context,original);
+        const auto generation=diamond_v19::Read<std::uint32_t>(context,24);
+        auto entry=FindStorage(context->user);
+        if(!entry)return RunCleanup(layer,context,original);
+        // A running request owns eventMutex. Do not hold the lifecycle
+        // boundary while waiting for it, since native callbacks can reenter.
+        boundary.unlock();
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        if(entry->owner.sessionGeneration!=generation)InterruptEntry(*entry);
+        NativeQueuedContext copy{};
+        std::memcpy(static_cast<void*>(&copy),context,sizeof(copy));
+        if(!entry->finished && entry->completion &&
+           entry->completion->FinishDisconnectedTeardown()==Result::Completed)
+            entry->finished=true;
+        if(entry->finished) {
+            for(auto& call:entry->deferred) {
+                if(call.Attempted() && call.Matches(route,copy)) {
+                    call.ObserveDelivery(route,copy);
+                    std::lock_guard<std::recursive_mutex> cleanupBoundary(lifecycleMutex_);
+                    const int result=RunCleanup(layer,context,original);
+                    DrainAndRemove(entry);
+                    return result;
+                }
             }
-            // Never wait for an event mutex while holding the registry.
-            // Finish takes the registry while its request lock is held.
-            std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        }
+        if(copy.prefix.length>0x4d000 || (copy.prefix.length && !copy.prefix.frame)) {
+            entry->captureFailed=true;
+            InterruptEntry(*entry);
+            return 0;
+        }
+        try {
+            bool duplicate=false;
+            for(const auto& call:entry->deferred)
+                if(call.Matches(route,copy)){duplicate=true;break;}
+            if(!duplicate)entry->deferred.emplace_back(layer,route,copy);
+        } catch(...) {
+            // A lost/invalid cleanup capture cannot authorize native reset.
+            entry->captureFailed=true;
             InterruptEntry(*entry);
         }
+        if(entry->finished)DrainAndRemove(entry);
+        return 0;
+    }
+    bool RetryDeferredLifecycle(const void* user,std::uint32_t generation) noexcept {
+        auto entry=FindNative(user,generation);
+        if(!entry)return true;
+        std::lock_guard<std::recursive_mutex> event(entry->eventMutex);
+        return entry->finished && DrainAndRemove(entry);
     }
     std::size_t PendingCount() const {
-        std::lock_guard<std::mutex> lock(registryMutex_);
-        return pending_.size();
+        std::lock_guard<std::mutex> lock(registryMutex_);return pending_.size();
     }
 private:
+    int RunCleanup(void* layer,diamond_v19::ContextPrefix* context,
+                   diamond_v19::Handler original) {
+        CleanupScope scope(cleanupDepth_);
+        return original(layer,context);
+    }
+    bool DrainAndRemove(const std::shared_ptr<Pending>& entry) noexcept {
+        if(entry->captureFailed)return false;
+        for(auto& call:entry->deferred) {
+            if(!queue_.enqueue || call.Submit(queue_)!=QueueOutcome::Submitted)return false;
+        }
+        for(const auto& call:entry->deferred)
+            if(!call.Delivered())return false;
+        Remove(entry);
+        return true;
+    }
     static void InterruptEntry(Pending& entry) noexcept {
         entry.interrupted=true;
         if(entry.activeCompletion)entry.activeCompletion->MarkInDoubt();
     }
-    static bool Begin(void* context,void* layer,
-                      const diamond_v19::ContextPrefix& native,
+    static bool Begin(void* context,void* layer,const diamond_v19::ContextPrefix& native,
                       diamond_v20::Request& request) noexcept {
         return static_cast<WorldSvrRankUpAdapter*>(context)->BeginRequest(layer,native,request);
     }
     bool BeginRequest(void* layer,const diamond_v19::ContextPrefix& native,
                       diamond_v20::Request& request) noexcept {
-        if(!acquire_ || !diamond_v20::Ready(binding_))return false;
-        auto session=acquire_(context_,layer,native);
-        if(!session)return false;
-        const auto owner=session->Owner();
-        if(!owner.userNum || !owner.characterIdx || !owner.sessionGeneration ||
-           !owner.intent || !session->HeldSessionMatches(owner)) {
-            session->CancelBeforeCommit();return false;
-        }
+        if(!acquire_ || !native.user || !diamond_v20::Ready(binding_))return false;
+        // Never wait on cleanup while the caller may hold the native global
+        // dispatcher mutex. Cleanup can make native calls needing that mutex.
+        std::unique_lock<std::recursive_mutex> boundary(lifecycleMutex_,std::try_to_lock);
+        if(!boundary.owns_lock() || cleanupDepth_)return false;
+        const auto generation=diamond_v19::Read<std::uint32_t>(&native,24);
+        if(!generation)return false;
         std::shared_ptr<Pending> entry;
         try {
             entry=std::make_shared<Pending>();
-            entry->session=std::move(session);
-            request.completion=std::make_unique<RankUpCompletion>(*entry->session,owner);
-            entry->owner=owner;
             entry->nativeUser=native.user;
-            entry->activeCompletion=request.completion.get();
+            entry->owner.sessionGeneration=generation;
             entry->requestLock=std::unique_lock<std::recursive_mutex>(entry->eventMutex);
-            bool inserted=false;
             {
-                std::lock_guard<std::mutex> lock(registryMutex_);
-                inserted=pending_.emplace(owner.userNum,entry).second;
+                std::lock_guard<std::mutex> registry(registryMutex_);
+                if(!pending_.emplace(native.user,entry).second)return false;
             }
-            if(!inserted) {
-                entry->activeCompletion=nullptr;
-                request.completion.reset();
-                entry->session->CancelBeforeCommit();return false;
+            // Registration precedes acquisition, including a reentrant native
+            // lifecycle callback from inside the provider's acquisition path.
+            entry->session=acquire_(context_,layer,native);
+            if(!entry->session)return CancelBeforeCommit(entry,request);
+            const auto owner=entry->session->Owner();
+            if(!owner.userNum || !owner.characterIdx || !owner.intent ||
+               owner.sessionGeneration!=generation ||
+               !entry->session->HeldSessionMatches(owner))return CancelBeforeCommit(entry,request);
+            bool accountBusy=false;
+            {
+                std::lock_guard<std::mutex> registry(registryMutex_);
+                for(const auto& other:pending_)
+                    if(other.second!=entry && other.second->owner.userNum==owner.userNum) {
+                        accountBusy=true;
+                        break;
+                    }
+                if(!accountBusy)entry->owner=owner;
             }
+            if(accountBusy)return CancelBeforeCommit(entry,request);
+            request.completion=std::make_unique<RankUpCompletion>(*entry->session,owner);
+            entry->activeCompletion=request.completion.get();
         } catch(...) {
-            if(entry)entry->activeCompletion=nullptr;
-            request.completion.reset();
-            if(entry && entry->session)entry->session->CancelBeforeCommit();
-            else if(session)session->CancelBeforeCommit();
-            if(entry && entry->requestLock.owns_lock())entry->requestLock.unlock();
-            return false;
+            if(!entry)return false;
+            return CancelBeforeCommit(entry,request);
         }
-        // Registration and completion allocation precede all SQL. Retaining
-        // an uncertain result in Finish requires no further allocation.
+        boundary.unlock();
         if(!entry->session->Populate(request.transaction,request.bridge) ||
-           entry->interrupted || !request.completion ||
-           !request.completion->ReadyForCommit()) {
-            entry->activeCompletion=nullptr;
-            request.completion.reset();
-            entry->session->CancelBeforeCommit();
-            entry->requestLock.unlock();
-            Remove(owner.userNum,entry);return false;
-        }
+           entry->interrupted || !entry->deferred.empty() || !request.completion ||
+           !request.completion->ReadyForCommit())return CancelBeforeCommit(entry,request);
         request.bridge.transaction=&request.transaction;
         request.fenceToken=entry.get();
         return true;
+    }
+    bool CancelBeforeCommit(const std::shared_ptr<Pending>& entry,
+                            diamond_v20::Request& request) noexcept {
+        entry->activeCompletion=nullptr;
+        request.completion.reset();
+        if(entry->session)entry->session->CancelBeforeCommit();
+        entry->finished=true;
+        DrainAndRemove(entry);
+        if(entry->requestLock.owns_lock())entry->requestLock.unlock();
+        return false;
     }
     static void Finish(void* context,diamond_v20::Request& request,
                        const gradeup0bda::GameActionResult& result) noexcept {
         auto& host=*static_cast<WorldSvrRankUpAdapter*>(context);
         if(!request.completion)return;
-        const auto owner=request.completion->Owner();
-        auto entry=host.Find(owner.userNum);
+        auto entry=host.Find(request.completion->Owner().userNum);
         if(!entry || entry.get()!=request.fenceToken)return;
         entry->completion=std::move(request.completion);
-        if(entry->interrupted ||
-           result.state==gradeup0bda::GameActionState::InDoubtRecoveryRequired) {
+        if(entry->interrupted || result.state==gradeup0bda::GameActionState::InDoubtRecoveryRequired)
             entry->completion->MarkInDoubt();
-            entry->requestLock.unlock();
-            return;
+        else if(entry->completion->GetState()==State::Prepared &&
+                !entry->completion->HasRetainedEvidence()) {
+            entry->session->CancelBeforeCommit();
+            entry->finished=true;
+            host.DrainAndRemove(entry);
         }
-        if(result.state==gradeup0bda::GameActionState::CommittedPendingSaveProof) {
-            entry->requestLock.unlock();
-            return;
-        }
-        // Only a rejection before any commit can cancel the native lease.
-        if(entry->completion->GetState()!=State::Prepared ||
-           entry->completion->HasRetainedEvidence()) {
-            entry->requestLock.unlock();
-            return;
-        }
-        entry->session->CancelBeforeCommit();
         entry->requestLock.unlock();
-        host.Remove(owner.userNum,entry);
     }
     std::shared_ptr<Pending> Find(std::uint32_t user) const {
+        if(!user)return nullptr;
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        for(const auto& entry:pending_)
+            if(entry.second->owner.userNum==user)return entry.second;
+        return nullptr;
+    }
+    std::shared_ptr<Pending> FindStorage(const void* user) const {
         std::lock_guard<std::mutex> lock(registryMutex_);
         auto it=pending_.find(user);
         return it==pending_.end()?nullptr:it->second;
     }
     std::shared_ptr<Pending> FindNative(const void* user,std::uint32_t generation) const {
         std::lock_guard<std::mutex> lock(registryMutex_);
-        for(const auto& entry:pending_)
-            if(entry.second->nativeUser==user &&
-               entry.second->owner.sessionGeneration==generation)return entry.second;
-        return nullptr;
-    }
-    void Remove(std::uint32_t user,const std::shared_ptr<Pending>& expected) {
-        std::lock_guard<std::mutex> lock(registryMutex_);
         auto it=pending_.find(user);
-        if(it!=pending_.end() && it->second==expected)pending_.erase(it);
+        return it!=pending_.end() && it->second->owner.sessionGeneration==generation ? it->second : nullptr;
+    }
+    void Remove(const std::shared_ptr<Pending>& entry) {
+        std::lock_guard<std::mutex> lock(registryMutex_);
+        auto it=pending_.find(entry->nativeUser);
+        if(it!=pending_.end() && it->second==entry)pending_.erase(it);
     }
     AcquireSession acquire_=nullptr;
     void* context_=nullptr;
     diamond_v20::Binding binding_{};
+    LifecycleQueue queue_{};
+    mutable std::recursive_mutex lifecycleMutex_;
+    unsigned cleanupDepth_=0;
     mutable std::mutex registryMutex_;
-    std::map<std::uint32_t,std::shared_ptr<Pending>> pending_;
+    std::map<const void*,std::shared_ptr<Pending>> pending_;
 };
 } // namespace diamond_v291::completion

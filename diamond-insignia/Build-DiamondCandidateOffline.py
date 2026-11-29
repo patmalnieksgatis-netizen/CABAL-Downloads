@@ -23,6 +23,16 @@ UNITS = [
     'native/grade2-ingress/Diamond0BDASaveReplyGate.cpp',
 ]
 ENTRY = '''#include "worldsvr-ingress/DiamondNativeRuntime.h"
+#include "worldsvr-ingress/DiamondNativeLifecycleQueue.h"
+extern "C" bool cabal_diamond_native_lifecycle_queue(
+    const diamond_v19::Host* host,
+    diamond_v291::completion::LifecycleQueue* queue) noexcept {
+    if(!host || !queue || !host->exactElfVerified ||
+       !host->startupBeforeAnyDispatch ||
+       !diamond_v291::completion::RankUpCompletion::CloneEnabled())return false;
+    *queue=diamond_v291::lifecycle::NativeLifecycleQueue();
+    return true;
+}
 extern "C" unsigned cabal_diamond_native_abi() noexcept {
     return diamond_v20::kCompletionHostAbi;
 }
@@ -68,7 +78,9 @@ def main():
         library.cabal_diamond_native_abi.restype = ctypes.c_uint
         library.cabal_diamond_native_register.argtypes = [ctypes.c_void_p]*2
         library.cabal_diamond_native_install_runtime.argtypes = [ctypes.c_void_p]*2
-        assert library.cabal_diamond_native_abi() == 0x20261132
+        library.cabal_diamond_native_lifecycle_queue.argtypes = [ctypes.c_void_p]*2
+        assert library.cabal_diamond_native_lifecycle_queue(None,None) == 0
+        assert library.cabal_diamond_native_abi() == 0x20261133
         assert library.cabal_diamond_native_register(None, None) == 0
         assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
@@ -80,6 +92,9 @@ def main():
                    ROOT/'worldsvr-ingress'/(name+'.cpp'), *barrier,
                    '-o', executable])
         run([executable])
+    executable=out/'test_native_lifecycle_queue'
+    run(flags+[ROOT/'worldsvr-ingress/test_native_lifecycle_queue.cpp','-o',executable])
+    run([executable])
     # The real ODBC implementation is linked, while the disabled host test
     # rejects the request before any connection to a database is attempted.
     executable = out/'test_real_server01_dispatch_chain'
@@ -87,9 +102,10 @@ def main():
                *sources, '-l:libodbc.so.2', '-o', executable])
     run([executable])
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
-              'host_abi': '0x20261132',
+              'host_abi': '0x20261133',
               'source_save_ack_ingress_linked': True,
               'source_combined_startup_linked': True,
+              'source_deferred_lifecycle_routes': ['USER143', 'OTHER1', 'OTHER2'],
               'installation_ready': False, 'native_session_provider_present': False,
               'native_save_routes_connected': False, 'live_sql_executed': False,
               'server_restarted': False, 'in_game_tested': False}

@@ -8,14 +8,11 @@ namespace diamond_v291 {
 // The supplied adapter owns its actual native provider for process lifetime.
 inline diamond_v19::Status InstallNativeRuntime(
         const diamond_v19::Host& host,completion::WorldSvrRankUpAdapter& target,
-        diamond_v19::Handler expectedUninitialize=
-            reinterpret_cast<diamond_v19::Handler>(lifecycle::kNativeUninitialize),
+        lifecycle::Originals expectedUninitialize=lifecycle::NativeOriginals(),
         diamond_v19::Handler expectedAck=
             reinterpret_cast<diamond_v19::Handler>(save_ack::kNativeSaveAck)) noexcept {
-    if(!lifecycle::CanInstall(host,expectedUninitialize) ||
+    if(!target.LifecycleQueueReady() || !lifecycle::CanInstall(host,expectedUninitialize) ||
        !save_ack::CanInstall(host,expectedAck))return diamond_v19::Status::Blocked;
-    auto* cleanup=diamond_v19::Read<diamond_v19::Handler*>(
-        host.userTable[lifecycle::kUninitialize],0);
     auto* ack=diamond_v19::Read<diamond_v19::Handler*>(
         host.otherTable[save_ack::kSaveAck],0);
     // Publish lifecycle routes while dispatch is stopped. A failed Diamond
@@ -31,9 +28,7 @@ inline diamond_v19::Status InstallNativeRuntime(
         save_ack::adapter=nullptr;
         save_ack::original=nullptr;
     }
-    *cleanup=lifecycle::original;
-    lifecycle::adapter=nullptr;
-    lifecycle::original=nullptr;
+    lifecycle::Restore();
     return status;
 }
 } // namespace diamond_v291

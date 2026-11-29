@@ -7,21 +7,21 @@
 #include <future>
 #include <thread>
 #include <chrono>
+#include <iostream>
 using namespace diamond_v19;
 namespace gu=diamond_v291::gradeup0bda;
 namespace rg=diamond_v291::real_gamedata;
 namespace completion=diamond_v291::completion;
 static int nativeReleases=0,nativeCancels=0,nativeDestroyed=0;
+static void (*duringAcquire)() noexcept=nullptr;
 static void (*duringPopulate)() noexcept=nullptr;
 static void (*duringSql)() noexcept=nullptr;
 static void (*duringPublish)() noexcept=nullptr;
-static int routesDuringPublish=0;
 static bool populateSucceeds=true;
 static int nativeMutations=0;
 static int nativeAckCalls=0,ackObservations=0,sqlReadbacks=0;
 static bool ackObservationSucceeds=true;
 static int nativeAckResult=0;
-static unsigned char* dispatchedAckPacket=nullptr;
 static void (*duringNativeAck)() noexcept=nullptr;
 static int OriginalSaveAck(void*,ContextPrefix*) {
     ++nativeAckCalls;
@@ -30,7 +30,9 @@ static int OriginalSaveAck(void*,ContextPrefix*) {
 }
 static void* nativeUninitUser=nullptr;
 static void (*atNativeUninitialize)() noexcept=nullptr;
+static int cleanupCalls=0;
 static int OriginalUninitialize(void*,ContextPrefix*) {
+    ++cleanupCalls;
     if(atNativeUninitialize)atNativeUninitialize();
     return 73;
 }
@@ -68,6 +70,7 @@ struct Port final:completion::NativeSession {
 static Port port;
 static std::unique_ptr<completion::NativeSession> OpenSession(
     void*,void*,const ContextPrefix& ctx) noexcept {
+    if(duringAcquire)duringAcquire();
     return std::make_unique<Port>(ctx.user);
 }
 // Process-lifetime host, matching the native callback binding lifetime.
@@ -163,7 +166,8 @@ int main(){
     assert(user[kPlatinum]==&a && user[kPlatinumCancel]==&b);
     auto entry=*Read<Handler*>(user[kDiamond],0);
     unsigned char frame[14]={0xe2,0xb7,14,0,0,0,0,0,0xda,0x0b,1,0,3,0};
-    ContextPrefix c{&a,frame,14};
+    completion::NativeQueuedContext native{{&a,frame,14},77};
+    auto& c=native.prefix;
     assert(entry(nullptr,&c)==0);
     assert(bridgeCalls==1 && begins==1 && finishCalls==1);
     assert(observed==nextState && diamond_v20::pending.load()==1);
@@ -187,235 +191,181 @@ int main(){
     // Test process is single-threaded; reset only fixture state on exit.
     user[kDiamond]=nullptr;diamond_v20::binding=nullptr;
     assert(freed==1);
-    adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(OpenSession,nullptr,bind);
-    assert(diamond_v20::Register(h,adapter->Binding())==Status::Installed);
-    entry=*Read<Handler*>(user[kDiamond],0);
+
+    using namespace diamond_v291;
+    struct Queued {
+        completion::NativeQueuedContext context{};
+        std::vector<unsigned char> packet;
+        completion::LifecycleRoute route{};
+    };
+    struct Queue {
+        completion::QueueOutcome outcome=completion::QueueOutcome::Submitted;
+        std::vector<Queued> calls;
+        static completion::QueueOutcome Push(void* opaque,void*,completion::LifecycleRoute route,
+                                             const completion::NativeQueuedContext& ctx) noexcept {
+            auto& self=*static_cast<Queue*>(opaque);
+            if(self.outcome!=completion::QueueOutcome::Rejected) {
+                Queued copy;copy.context=ctx;copy.route=route;
+                if(ctx.prefix.length) {
+                    auto* bytes=static_cast<const unsigned char*>(ctx.prefix.frame);
+                    copy.packet.assign(bytes,bytes+ctx.prefix.length);
+                }
+                self.calls.push_back(std::move(copy));
+            }
+            return self.outcome;
+        }
+    } queue;
     frame[8]=0xda;c.length=14;
     nextState=gu::GameActionState::CommittedPendingSaveProof;
-    const auto calls=bridgeCalls;
-    duringPublish=[]() noexcept {
-        assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==
-               completion::Result::SaveObserved);
-        ++routesDuringPublish;
+    auto* cleanup=Create();assert(Append(cleanup,OriginalUninitialize));
+    Write<std::uint8_t>(cleanup,0x20,0);
+    user[lifecycle::kUninitialize]=cleanup;
+    auto* connect=Create();assert(Append(connect,OriginalUninitialize));other[1]=connect;
+    auto* disconnect=Create();assert(Append(disconnect,OriginalUninitialize));other[2]=disconnect;
+    auto* ackMap=Create();assert(Append(ackMap,OriginalSaveAck));other[save_ack::kSaveAck]=ackMap;
+    lifecycle::Originals expected{OriginalUninitialize,OriginalUninitialize,OriginalUninitialize};
+    const auto reset=[&] {
+        if(user[kDiamond]) {Destroy(user[kDiamond]);user[kDiamond]=nullptr;}
+        diamond_v20::binding=nullptr;lifecycle::Restore();
+        *Read<Handler*>(ackMap,0)=OriginalSaveAck;
+        save_ack::adapter=nullptr;save_ack::original=nullptr;
+        adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(
+            OpenSession,nullptr,bind,completion::LifecycleQueue{&queue,Queue::Push});
+        queue.calls.clear();queue.outcome=completion::QueueOutcome::Submitted;
+        assert(InstallNativeRuntime(h,*adapter,expected,OriginalSaveAck)==Status::Installed);
+        entry=*Read<Handler*>(user[kDiamond],0);
     };
-    assert(entry(nullptr,&c)==0 && bridgeCalls==calls+1);
-    duringPublish=nullptr;
-    assert(adapter->PendingCount()==1 && nativeDestroyed==0);
-    // The request has gone out of scope, but the actual session port remains.
-    assert(entry(nullptr,&c)==0 && bridgeCalls==calls+1);
-    assert(nativeCancels==1 && nativeDestroyed==1 && adapter->PendingCount()==1);
-    completion::Identity owner{5005,24055,77,998877};
-    assert(routesDuringPublish==1);
+    completion::NativeQueuedContext cleanupContext{{c.user,frame,14},77};
+    cleanupContext.routing[32]=1;
+    const auto deliver=[&](std::size_t index) {
+        auto copy=queue.calls.at(index).context;
+        auto packet=queue.calls.at(index).packet;
+        copy.prefix.frame=packet.data();
+        assert(copy.routing[32]==1);
+        assert(lifecycle::Handle(nullptr,&copy.prefix)==73);
+    };
     std::array<unsigned char,18> ack{0xe2,0xb7,18,0,0,0,0,0,0xf0,7};
     for(int i=0;i<4;++i){ack[10+i]=24055u>>(8*i);ack[14+i]=0x802u>>(8*i);}
-    auto* ackMap=Create();
-    assert(Append(ackMap,OriginalSaveAck));
-    other[diamond_v291::save_ack::kSaveAck]=ackMap;
-    assert(!diamond_v291::save_ack::Install(h,*adapter));
-    auto lateHost=h;lateHost.startupBeforeAnyDispatch=false;
-    assert(!diamond_v291::save_ack::Install(lateHost,*adapter,OriginalSaveAck));
-    assert(diamond_v291::save_ack::Install(h,*adapter,OriginalSaveAck));
-    auto nativeAck=*Read<Handler*>(ackMap,0);
-    assert(nativeAck==diamond_v291::save_ack::Handle);
-    diamond_v291::save_ack::QueuedContext queued{{c.user,ack.data(),ack.size()},78};
-    // An old queued generation cannot complete a reused user address.
-    assert(nativeAck(nullptr,&queued.prefix)==0);
-    assert(nativeAckCalls==1 && ackObservations==0 && adapter->PendingCount()==1);
-    queued.generation=77;
-    // Native pending-state clearing precedes the fresh SQL read and release.
-    duringNativeAck=[]() noexcept {
-        assert(ackObservations==1 && sqlReadbacks==0 && nativeReleases==0);
+    save_ack::QueuedContext queued{{c.user,ack.data(),ack.size()},77};
+    duringPublish=[]() noexcept {
+        assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==completion::Result::SaveObserved);
     };
-    const auto originalAck=ack;
-    assert(nativeAck(nullptr,&queued.prefix)==0);
-    duringNativeAck=nullptr;
-    assert(ack==originalAck && nativeAckCalls==2 && ackObservations==1 && sqlReadbacks==1);
-    assert(adapter->PendingCount()==0 && nativeReleases==1 && nativeDestroyed==2);
-    assert(nativeAck(nullptr,&queued.prefix)==0 && nativeAckCalls==3);
-    assert(ackObservations==1 && sqlReadbacks==1 && nativeReleases==1);
-    assert(Read<std::uint8_t>(ackMap,0x20)==1);
-    Destroy(ackMap);other[diamond_v291::save_ack::kSaveAck]=nullptr;
-    diamond_v291::save_ack::adapter=nullptr;diamond_v291::save_ack::original=nullptr;
-    assert(adapter->ItcSaveAck(owner,ack.data(),18,102,1)==completion::Result::IgnoredEvent);
-    assert(nativeReleases==1);
-    // A known pre-commit rejection can release its lease.
-    nextState=gu::GameActionState::RuleRejected;
-    assert(entry(nullptr,&c)==0);
-    assert(adapter->PendingCount()==0 && nativeCancels==2 && nativeDestroyed==3);
-    // An interruption while loading the owner must be rejected before SQL.
-    nextState=gu::GameActionState::CommittedPendingSaveProof;
-    const auto beforeInterruptedLoad=bridgeCalls;
-    duringPopulate=[]() noexcept {adapter->Interrupt({5005,24055,77,998877});};
-    assert(entry(nullptr,&c)==0);
-    duringPopulate=nullptr;
-    assert(bridgeCalls==beforeInterruptedLoad && adapter->PendingCount()==0);
-    assert(nativeCancels==3 && nativeDestroyed==4);
-    // Native uninitialization can arrive while synchronous SQL is running.
-    // The committed image must survive, without mutating a reset character.
-    const auto mutationsBeforeReset=nativeMutations;
-    auto* uninit=Create();
-    assert(Append(uninit,OriginalUninitialize));
-    Write<std::uint8_t>(uninit,0x20,0); // Actual operator-observed map flag.
-    user[143]=uninit;
-    auto unsafeHost=h;unsafeHost.startupBeforeAnyDispatch=false;
-    assert(!diamond_v291::lifecycle::Install(unsafeHost,*adapter,OriginalUninitialize));
-    assert(!diamond_v291::lifecycle::Install(h,*adapter));
-    assert(diamond_v291::lifecycle::Install(h,*adapter,OriginalUninitialize));
-    assert(Read<std::uint8_t>(uninit,0x20)==0);
-    auto uninitHandler=*Read<Handler*>(uninit,0);
-    // The same frame/user is forwarded and its return value is preserved.
-    // Reset invalidation must already be visible when native cleanup begins.
-    atNativeUninitialize=[]() noexcept {
-        assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==
-               completion::Result::WrongPhase);
-    };
-    nativeUninitUser=c.user;
-    duringSql=[]() noexcept {
-        ContextPrefix context{nativeUninitUser,nullptr,0};
-        assert(diamond_v291::lifecycle::Handle(nullptr,&context)==73);
-    };
-    assert(uninitHandler==&diamond_v291::lifecycle::Handle);
-    assert(entry(nullptr,&c)==0);
-    duringSql=nullptr;
-    assert(nativeMutations==mutationsBeforeReset);
-    assert(adapter->PendingCount()==1);
-    assert(adapter->SaveRouted(owner,0x802,100,0)==completion::Result::WrongPhase);
-    atNativeUninitialize=nullptr;
-    Destroy(uninit);user[143]=nullptr;
-    diamond_v291::lifecycle::adapter=nullptr;
-    diamond_v291::lifecycle::original=nullptr;
-    // Only the fixture can discard recovery ownership on process teardown.
-    adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(OpenSession,nullptr,bind);
-    diamond_v20::binding=&adapter->Binding();
-    // An uncertain transaction stays owned across disconnect and another begin.
-    nextState=gu::GameActionState::InDoubtRecoveryRequired;
+    reset();
+    auto late=h;late.startupBeforeAnyDispatch=false;
+    assert(!lifecycle::CanInstall(late,expected));
+    const auto releaseBefore=nativeReleases;
     assert(entry(nullptr,&c)==0 && adapter->PendingCount()==1);
-    const auto uncertainCalls=bridgeCalls;
-    adapter->Interrupt(owner);
-    assert(adapter->SaveRouted(owner,0x802,100,0)==completion::Result::WrongPhase);
-    assert(entry(nullptr,&c)==0 && bridgeCalls==uncertainCalls);
-    assert(adapter->PendingCount()==1 && nativeReleases==1 && nativeCancels==4);
-    // locking=0 permits another native thread to uninitialize this user.
-    // Cover both a SQL request and rejection before any commit.
-    for(bool rejectDuringPopulate:{false,true}) {
-        adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(OpenSession,nullptr,bind);
-        diamond_v20::binding=&adapter->Binding();
-        nextState=gu::GameActionState::CommittedPendingSaveProof;
-        auto* concurrentUninit=Create();
-        assert(Append(concurrentUninit,OriginalUninitialize));
-        Write<std::uint8_t>(concurrentUninit,0x20,0);
-        user[143]=concurrentUninit;
-        assert(diamond_v291::lifecycle::Install(h,*adapter,OriginalUninitialize));
-        static std::promise<void> cleanupStartedPromise,cleanupDonePromise;
-        static std::future<void> cleanupStarted,cleanupDone;
-        static std::thread cleanupThread;
-        cleanupStartedPromise=std::promise<void>();
-        cleanupDonePromise=std::promise<void>();
-        cleanupStarted=cleanupStartedPromise.get_future();
-        cleanupDone=cleanupDonePromise.get_future();
-        const auto beforeConcurrentMutation=nativeMutations;
-        const auto beforeConcurrentSql=bridgeCalls;
-        const auto waitForCleanup=[]() noexcept {
-            cleanupThread=std::thread([]() {
-                cleanupStartedPromise.set_value();
-                ContextPrefix context{nativeUninitUser,nullptr,0};
-                assert(diamond_v291::lifecycle::Handle(nullptr,&context)==73);
-                cleanupDonePromise.set_value();
-            });
-            cleanupStarted.wait();
-            assert(cleanupDone.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout);
-        };
-        populateSucceeds=!rejectDuringPopulate;
-        if(rejectDuringPopulate)duringPopulate=waitForCleanup;
-        else duringSql=waitForCleanup;
+    assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==0);
+    assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==0);
+    assert(queue.calls.empty());
+    const auto callsBefore=bridgeCalls;
+    assert(entry(nullptr,&c)==0 && bridgeCalls==callsBefore);
+    queued.generation=78;
+    assert(save_ack::Handle(nullptr,&queued.prefix)==0 && queue.calls.empty());
+    queued.generation=77;
+    assert(save_ack::Handle(nullptr,&queued.prefix)==0);
+    assert(nativeReleases==releaseBefore+1 && queue.calls.size()==1);
+    // Queue acceptance alone cannot permit reuse of the same native storage.
+    assert(adapter->PendingCount()==1);
+    assert(entry(nullptr,&c)==0 && bridgeCalls==callsBefore);
+    deliver(0);assert(adapter->PendingCount()==0);
+    assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==73);
+    for(auto outcome:{completion::QueueOutcome::Rejected,completion::QueueOutcome::Uncertain}) {
+        reset();
         assert(entry(nullptr,&c)==0);
-        duringPopulate=nullptr;duringSql=nullptr;
-        cleanupThread.join();
-        populateSucceeds=true;
-        assert(nativeMutations==beforeConcurrentMutation+(rejectDuringPopulate?0:1));
-        assert(bridgeCalls==beforeConcurrentSql+(rejectDuringPopulate?0:1));
-        assert(adapter->PendingCount()==(rejectDuringPopulate?0u:1u));
-        assert(adapter->SaveRouted(owner,0x802,100,0)==(rejectDuringPopulate?
-               completion::Result::IgnoredEvent:completion::Result::WrongPhase));
-        assert(Read<std::uint8_t>(concurrentUninit,0x20)==0);
-        Destroy(concurrentUninit);user[143]=nullptr;
-        diamond_v291::lifecycle::adapter=nullptr;
-        diamond_v291::lifecycle::original=nullptr;
+        assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==0);
+        queue.outcome=outcome;
+        assert(save_ack::Handle(nullptr,&queued.prefix)==0 && adapter->PendingCount()==1);
+        queue.outcome=completion::QueueOutcome::Submitted;
+        assert(!adapter->RetryDeferredLifecycle(c.user,77));
+        assert(queue.calls.size()==1);
+        assert(!adapter->RetryDeferredLifecycle(c.user,77) && queue.calls.size()==1);
+        deliver(0);assert(adapter->PendingCount()==0);
     }
-    for(int failure=0;failure<4;++failure) {
-        adapter=std::make_unique<completion::WorldSvrRankUpAdapter>(OpenSession,nullptr,bind);
-        diamond_v20::binding=&adapter->Binding();
-        nextState=gu::GameActionState::CommittedPendingSaveProof;
-        duringPublish=[]() noexcept {
-            assert(adapter->SaveRouted({5005,24055,77,998877},0x802,100,0)==
-                   completion::Result::SaveObserved);
-        };
-        assert(entry(nullptr,&c)==0);
-        duringPublish=nullptr;
-        auto* failureAck=Create();assert(Append(failureAck,OriginalSaveAck));
-        other[diamond_v291::save_ack::kSaveAck]=failureAck;
-        assert(diamond_v291::save_ack::Install(h,*adapter,OriginalSaveAck));
-        auto failedFrame=ack;
-        queued={{c.user,failedFrame.data(),failedFrame.size()},77};
-        const auto oldReads=sqlReadbacks,oldReleases=nativeReleases,oldAckCalls=nativeAckCalls;
-        if(failure==0)ackObservationSucceeds=false;
-        if(failure==1)nativeAckResult=53;
-        if(failure==2)duringNativeAck=[]() noexcept {adapter->Interrupt({5005,24055,77,998877});};
-        if(failure==3)duringNativeAck=[]() noexcept {
-            // The dispatcher can release or reuse its frame after processing.
-            // Completion must use its own copy of the delivered packet.
-            std::memset(dispatchedAckPacket,0,18);
-        };
-        dispatchedAckPacket=failedFrame.data();
-        assert(diamond_v291::save_ack::Handle(nullptr,&queued.prefix)==nativeAckResult);
-        assert(nativeAckCalls==oldAckCalls+1);
-        assert(sqlReadbacks==oldReads+(failure==3?1:0));
-        assert(nativeReleases==oldReleases+(failure==3?1:0));
-        assert(adapter->PendingCount()==(failure==3?0u:1u));
-        if(failure==3)assert((failedFrame==std::array<unsigned char,18>{}));
-        ackObservationSucceeds=true;nativeAckResult=0;duringNativeAck=nullptr;
-        Destroy(failureAck);other[diamond_v291::save_ack::kSaveAck]=nullptr;
-        diamond_v291::save_ack::adapter=nullptr;diamond_v291::save_ack::original=nullptr;
-    }
-    Destroy(user[kDiamond]);user[kDiamond]=nullptr;diamond_v20::binding=nullptr;
-    // The combined startup entry restores both native handlers when rank-up
-    // registration encounters a collision or cannot allocate its map.
-    auto* startupCleanup=Create();assert(Append(startupCleanup,OriginalUninitialize));
-    Write<std::uint8_t>(startupCleanup,0x20,0);
-    auto* startupAck=Create();assert(Append(startupAck,OriginalSaveAck));
-    user[143]=startupCleanup;other[2032]=startupAck;
-    user[2032]=&a; // ACK installation must use the OTHER registry.
-    auto installRuntime=[&](const Host& host) {
-        return diamond_v291::InstallNativeRuntime(host,*adapter,OriginalUninitialize,OriginalSaveAck);
-    };
-    auto routesOriginal=[&]() {
-        assert(*Read<Handler*>(startupCleanup,0)==OriginalUninitialize);
-        assert(*Read<Handler*>(startupAck,0)==OriginalSaveAck);
-        assert(!diamond_v291::lifecycle::adapter && !diamond_v291::save_ack::adapter);
-        assert(!diamond_v20::binding && !user[kDiamond] && user[2032]==&a);
-    };
-    other[kDiamond]=&a;
-    assert(installRuntime(h)==Status::Collision);routesOriginal();
-    other[kDiamond]=nullptr;
-    auto allocationFailure=h;allocationFailure.createMap=[]() noexcept -> void* {return nullptr;};
-    assert(installRuntime(allocationFailure)==Status::AllocationFailed);routesOriginal();
-    assert(installRuntime(h)==Status::Installed);
-    assert(*Read<Handler*>(startupCleanup,0)==diamond_v291::lifecycle::Handle);
-    assert(*Read<Handler*>(startupAck,0)==diamond_v291::save_ack::Handle);
-    assert(user[kPlatinum]==&a && user[kPlatinumCancel]==&b && user[2032]==&a);
-    assert(Read<std::uint8_t>(startupCleanup,0x20)==0 && Read<std::uint8_t>(startupAck,0x20)==1);
-    Destroy(user[kDiamond]);user[kDiamond]=nullptr;diamond_v20::binding=nullptr;
-    Destroy(startupCleanup);user[143]=nullptr;
-    Destroy(startupAck);other[2032]=nullptr;user[2032]=nullptr;
-    diamond_v291::lifecycle::adapter=nullptr;diamond_v291::lifecycle::original=nullptr;
-    diamond_v291::save_ack::adapter=nullptr;diamond_v291::save_ack::original=nullptr;
-    std::puts("NATIVE_LOCKING_ZERO_CLEANUP_WAITS_FOR_ACTIVE_REQUEST=PASS");
-    std::puts("SYNCHRONOUS_SAVE_ROUTE_BEFORE_FINISH=PASS");
-    std::puts("REGISTERED_OWNER_SAVE_ACK_TO_COMPLETION=PASS");
-    std::puts("NATIVE_ACK_FAILURE_RETAINS_RECOVERY_SESSION=PASS");
-    std::puts("COMBINED_STARTUP_RESTORES_ROUTES_ON_FAILURE=PASS");
-    std::puts("HOST_BEGIN_FINISH_AND_QUEUED_EVENTS=PASS");
-    std::puts("PENDING_SESSION_AND_RECOVERY_OWNERSHIP=PASS");
-    std::puts("NATIVE_SESSION_FACTORY_AND_SQL_SUBSTITUTED=YES");
 
+    // Acquisition itself can invoke native lifecycle code before it returns.
+    reset();nativeUninitUser=&cleanupContext;
+    duringAcquire=[]() noexcept {
+        auto& ctx=*static_cast<completion::NativeQueuedContext*>(nativeUninitUser);
+        assert(lifecycle::Handle(nullptr,&ctx.prefix)==0);
+    };
+    const auto beforeAcquire=bridgeCalls;
+    assert(entry(nullptr,&c)==0 && bridgeCalls==beforeAcquire);
+    duringAcquire=nullptr;
+    assert(queue.calls.size()==1);deliver(0);assert(adapter->PendingCount()==0);
+    // A concurrent cleanup must not prevent the request's own native callback
+    // from acquiring the lifecycle boundary while SQL completion is pending.
+    reset();
+    std::promise<void> entered,proceed;
+    auto enteredFuture=entered.get_future();
+    auto proceedFuture=proceed.get_future();
+    static std::promise<void>* sqlEntered=nullptr;
+    static std::future<void>* sqlProceed=nullptr;
+    sqlEntered=&entered;sqlProceed=&proceedFuture;
+    duringSql=[]() noexcept {sqlEntered->set_value();sqlProceed->wait();};
+    auto requestFuture=std::async(std::launch::async,[&]{return entry(nullptr,&c);});
+    enteredFuture.wait();
+    const auto beforeCleanup=cleanupCalls;
+    auto cleanupFuture=std::async(std::launch::async,[&]{
+        return lifecycle::Handle(nullptr,&cleanupContext.prefix);
+    });
+    assert(cleanupFuture.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout);
+    proceed.set_value();
+    assert(requestFuture.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+    assert(requestFuture.get()==0);
+    assert(cleanupFuture.get()==0 && cleanupCalls==beforeCleanup);
+    duringSql=nullptr;
+    assert(save_ack::Handle(nullptr,&queued.prefix)==0 && queue.calls.size()==1);
+    deliver(0);assert(adapter->PendingCount()==0);
+    // A cleanup already executing rejects reentrant acquisition before SQL.
+    reset();
+    const auto beforeReentry=bridgeCalls;
+    static Handler reentrantRequest=nullptr;
+    reentrantRequest=entry;
+    atNativeUninitialize=[]() noexcept {
+        auto& ctx=*static_cast<completion::NativeQueuedContext*>(nativeUninitUser);
+        assert(reentrantRequest(nullptr,&ctx.prefix)==0);
+    };
+    assert(lifecycle::Handle(nullptr,&cleanupContext.prefix)==73);
+    assert(bridgeCalls==beforeReentry && adapter->PendingCount()==0);
+    atNativeUninitialize=nullptr;
+    reset();
+    nativeUninitUser=&cleanupContext;
+    duringPopulate=[]() noexcept {
+        auto& ctx=*static_cast<completion::NativeQueuedContext*>(nativeUninitUser);
+        assert(lifecycle::Handle(nullptr,&ctx.prefix)==0);
+    };
+    const auto sqlBefore=bridgeCalls;
+    assert(entry(nullptr,&c)==0 && bridgeCalls==sqlBefore);
+    duringPopulate=nullptr;
+    assert(queue.calls.size()==1 && adapter->PendingCount()==1);
+    deliver(0);assert(adapter->PendingCount()==0);
+    reset();
+    assert(entry(nullptr,&c)==0);
+    nativeAckResult=1;
+    const auto beforeFailedAck=nativeReleases;
+    assert(lifecycle::HandleDisconnect(nullptr,&cleanupContext.prefix)==0);
+    assert(save_ack::Handle(nullptr,&queued.prefix)==1);
+    assert(nativeReleases==beforeFailedAck && queue.calls.empty() && adapter->PendingCount()==1);
+    nativeAckResult=0;
+    reset();
+    assert(entry(nullptr,&c)==0);
+    cleanupContext.generation=78;
+    assert(lifecycle::HandleConnect(nullptr,&cleanupContext.prefix)==0);
+    assert(save_ack::Handle(nullptr,&queued.prefix)==0);
+    assert(adapter->PendingCount()==1 && queue.calls.empty());
+    cleanupContext.generation=77;
+    duringPublish=nullptr;
+    // Restore each installation route if rank-up registration collides.
+    lifecycle::Restore();save_ack::adapter=nullptr;save_ack::original=nullptr;
+    *Read<Handler*>(ackMap,0)=OriginalSaveAck;diamond_v20::binding=nullptr;
+    assert(InstallNativeRuntime(h,*adapter,expected,OriginalSaveAck)==Status::Collision);
+    assert(*Read<Handler*>(cleanup,0)==OriginalUninitialize);
+    assert(*Read<Handler*>(connect,0)==OriginalUninitialize);
+    assert(*Read<Handler*>(disconnect,0)==OriginalUninitialize);
+    assert(*Read<Handler*>(ackMap,0)==OriginalSaveAck);
+    std::cout<<"DEFERRED_CLEANUP_UNTIL_ACK_AND_QUEUE_DELIVERY=PASS\n"
+             <<"QUEUE_REJECTION_RETRY_AND_UNCERTAIN_PUBLICATION=PASS\n"
+             <<"GENERATION_REUSE_AND_PRECOMMIT_CANCELLATION=PASS\n"
+             <<"THREE_LIFECYCLE_ROUTES_RESTORED_ON_COLLISION=PASS\n";
 }
