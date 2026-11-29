@@ -1,3 +1,7 @@
+Native committed inventory/WExp mutation is described in
+[NATIVE_COMMITTED_MUTATION_20261129.md](NATIVE_COMMITTED_MUTATION_20261129.md).
+Its concrete session provider and save publication bindings remain incomplete.
+
 Current lifecycle implementation is described in
 [DEFERRED_LIFECYCLE_20261129.md](DEFERRED_LIFECYCLE_20261129.md).
 Its build report records ABI 0x20261133 and installation_ready=false.

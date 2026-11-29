@@ -10,6 +10,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parent
 UNITS = [
     'worldsvr-ingress/DiamondNativeRankUpCompletion.cpp',
+    'worldsvr-ingress/DiamondNativeCommittedMutation.cpp',
     'native/grade2-ingress/DiamondWorld48TicketUnits.cpp',
     'native/world-session-bridge/deps/EventPassOwnerV282.cpp',
     'native/inventory-reconcile/DiamondInventoryReconcile.cpp',
@@ -85,7 +86,9 @@ def main():
         assert library.cabal_diamond_native_install_runtime(None, None) == 0
         modules.append({'file': module.name,
                         'sha256': hashlib.sha256(module.read_bytes()).hexdigest()})
-    barrier = [ROOT/UNITS[i] for i in (0, 10, 11)]
+    barrier = [ROOT/'worldsvr-ingress/DiamondNativeRankUpCompletion.cpp',
+               ROOT/'native/world-save-barrier/DiamondWorldSaveBarrier.cpp',
+               ROOT/'native/grade2-ingress/Diamond0BDASaveReplyGate.cpp']
     for name in ('test_native_rankup_v20', 'test_native_rankup_completion'):
         executable = out/name
         run(flags+['-DDIAMOND_ENABLE_0BDA_CLONE_TRIAL',
@@ -94,6 +97,11 @@ def main():
         run([executable])
     executable=out/'test_native_lifecycle_queue'
     run(flags+[ROOT/'worldsvr-ingress/test_native_lifecycle_queue.cpp','-o',executable])
+    run([executable])
+    executable=out/'test_native_committed_mutation'
+    run(flags+['-DDIAMOND_ENABLE_0BDA_CLONE_TRIAL',
+               ROOT/'worldsvr-ingress/test_native_committed_mutation.cpp',
+               ROOT/'worldsvr-ingress/DiamondNativeCommittedMutation.cpp','-o',executable])
     run([executable])
     # The real ODBC implementation is linked, while the disabled host test
     # rejects the request before any connection to a database is attempted.
@@ -104,6 +112,7 @@ def main():
     report = {'status': 'OFFLINE_BUILD_AND_CHECKS_PASS', 'modules': modules,
               'host_abi': '0x20261133',
               'source_save_ack_ingress_linked': True,
+              'source_native_committed_mutation_linked': True,
               'source_combined_startup_linked': True,
               'source_deferred_lifecycle_routes': ['USER143', 'OTHER1', 'OTHER2'],
               'installation_ready': False, 'native_session_provider_present': False,

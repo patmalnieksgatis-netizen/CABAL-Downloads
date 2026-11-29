@@ -172,6 +172,46 @@ def audit_lifecycle_registration(world):
     return dict(original_registration_executed=True,routes=cases)
 
 
+def audit_native_consume_call(world):
+    u=Uc(UC_ARCH_X86,UC_MODE_64)
+    for at,n in ((0xa41000,0x1000),(0x846000,0x1000),(0x39000000,0x20000)):
+        u.mem_map(at,n)
+    start,end=0xa41694,0xa416d4
+    u.mem_write(start,world.read(start,end-start))
+    data,frame,stack=0x39000000,0x39010000,0x3901e000
+    u.mem_write(data+0x16e0,struct.pack('<qqq',35000,90000,7))
+    u.mem_write(frame+10,struct.pack('<HHH',2,3,9))
+    u.mem_write(stack-0x120,struct.pack('<I',33554961))
+    u.mem_write(stack-0x138,struct.pack('<I',100))
+    calls=[]
+    def consume(uc,at,size,opaque):
+        if at!=0x846e20:return
+        assert uc.reg_read(UC_X86_REG_RDI)==data
+        assert uc.reg_read(UC_X86_REG_RSI)==0xc834
+        assert uc.reg_read(UC_X86_REG_RDX)==33554961
+        assert uc.reg_read(UC_X86_REG_RCX)==1
+        assert uc.reg_read(UC_X86_REG_R8)==100
+        assert uc.reg_read(UC_X86_REG_R9)==frame+12
+        sp=uc.reg_read(UC_X86_REG_RSP)
+        assert struct.unpack('<I',uc.mem_read(sp+8,4))[0]==2
+        calls.append(True)
+        uc.reg_write(UC_X86_REG_RIP,struct.unpack('<Q',uc.mem_read(sp,8))[0])
+        uc.reg_write(UC_X86_REG_RSP,sp+8)
+    u.hook_add(UC_HOOK_CODE,consume)
+    for reg,value in ((UC_X86_REG_RAX,30000),(UC_X86_REG_R13,data),
+                      (UC_X86_REG_R14,frame),(UC_X86_REG_R15,35000),
+                      (UC_X86_REG_RBP,stack),(UC_X86_REG_RSP,stack-0x400)):
+        u.reg_write(reg,value)
+    u.emu_start(start,end,count=30)
+    assert calls==[True]
+    assert struct.unpack('<qqq',u.mem_read(data+0x16e0,24))==(5000,90000,30007)
+    return dict(original_caller_executed=True,consume_entry='0x846E20',
+                reason='0xC834',item=33554961,mode=1,required_count=100,
+                count_argument_bits=32,slot_element_bits=16,
+                slot_count_stack_argument_bits=32,native_consume_substituted=True,
+                native_consume_side_effects_proven=False)
+
+
 def audit_material_debit_and_saved_slot(world):
     """Execute native B0 debit and row serialization with supplied metadata."""
     u=Uc(UC_ARCH_X86,UC_MODE_64)
@@ -482,6 +522,7 @@ def audit(world_path, dba_path):
             'uninitialize_boundary':audit_uninitialize_boundary(world),
             'lifecycle_registration':audit_lifecycle_registration(world),
             'native_material_debit':audit_material_debit_and_saved_slot(world),
+            'native_consume_call':audit_native_consume_call(world),
             'native_save_header':audit_native_save_header(world,dba),
             'cmd47_pending_qword_offsets':[hex(x) for x in pending_offsets],
             'cmd47_status_dword_offsets':[hex(x) for x in status_offsets],

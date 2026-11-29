@@ -1,0 +1,24 @@
+{
+  "status": "PINNED_NATIVE_INSTRUCTIONS_PASS",
+  "world_sha256": "caec7772acd22fd8918cfac386845c644451781e48c51975eaefed334c6705c3",
+  "native_consume_call": {
+    "original_caller_executed": true,
+    "consume_entry": "0x846E20",
+    "reason": "0xC834",
+    "item": 33554961,
+    "mode": 1,
+    "required_count": 100,
+    "count_argument_bits": 32,
+    "slot_element_bits": 16,
+    "slot_count_stack_argument_bits": 32,
+    "native_consume_substituted": true,
+    "native_consume_side_effects_proven": false
+  },
+  "native_wexp_offsets": {
+    "current": "0x16E0",
+    "earned": "0x16E8",
+    "used": "0x16F0"
+  },
+  "sql_executed": false,
+  "server_or_client_modified": false
+}
